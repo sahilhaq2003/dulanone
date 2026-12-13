@@ -18,6 +18,7 @@ export const PERMISSIONS = {
   'trials.manage': 'Run 14-day trials (enrol, onboard, milestones, conversion requests)', 'trials.verify_payment': 'Verify trial ad-budget and conversion payments',
   'trials.close': 'Approve trial closures and reopen late replies',
   'research.prospects': 'Lead research workspace (own research, submit for approval)', 'research.review': 'View all lead research and researchers’ results',
+  'research.documents.view': 'View all research documents', 'research.documents.manage': 'Upload, assign, edit and delete research documents',
   'leads.approve': 'Approve researched leads, choose the responsible employee and reassign leads',
   'training.view': 'Take assigned sales training', 'training.manage': 'Manage training programmes, assign and sign off trainees',
   'services.view': 'View service catalogue', 'services.manage': 'Manage services', 'packages.manage': 'Manage service packages',
@@ -51,7 +52,7 @@ export type Grant = { permission: string; scope: Scope };
 export interface RoleDef { key: string; name: string; grants: (string | [string, Scope])[] }
 
 /** Lead Research Executive: only their research workspace and personal basics — no company-wide data. */
-export const RESEARCHER_GRANTS: (string | [string, Scope])[] = ['research.prospects', ['leads.view', 'own'], ['leads.edit', 'own'], 'time.track', 'leave.request', 'chat.use', 'training.view'];
+export const RESEARCHER_GRANTS: (string | [string, Scope])[] = ['research.prospects', 'research.documents.manage', ['leads.view', 'own'], ['leads.edit', 'own'], 'time.track', 'leave.request', 'chat.use', 'training.view'];
 
 const staffBase: (string | [string, Scope])[] = [
   'dashboard.view', 'time.track', 'leave.request', 'chat.use', 'approvals.view', 'documents.view', 'finance.expenses.submit', 'training.view',
@@ -114,6 +115,15 @@ GRANT_UPGRADES.push({
 GRANT_UPGRADES.push({
   id: '2026-12-lead-approval',
   grants: { director: ['leads.approve'], marketing_manager: ['leads.approve', 'leads.edit', 'sales.pipeline.view', 'research.review'] },
+});
+
+/** Research documents get their own permissions; roles that could upload before keep that ability. */
+GRANT_UPGRADES.push({
+  id: '2026-12-research-documents',
+  grants: {
+    research_executive: ['research.documents.manage'], director: ['research.documents.view', 'research.documents.manage'],
+    operations_manager: ['research.documents.manage'], sales_manager: ['research.documents.manage'], marketing_manager: ['research.documents.manage'],
+  },
 });
 
 /**

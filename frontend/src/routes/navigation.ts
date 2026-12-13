@@ -18,7 +18,7 @@ export const NAVIGATION: NavGroup[] = [
   ] },
   { label: 'Sales and Clients', items: [
     { label: 'Lead Research', to: '/research', icon: Search, permission: ['research.prospects', 'research.review', 'leads.approve'] },
-    { label: 'Research Documents', to: '/research/documents', icon: FolderOpen, permission: ['research.prospects', 'research.review'] },
+    { label: 'Research Documents', to: '/research/documents', icon: FolderOpen, permission: ['research.prospects', 'research.review', 'research.documents.view', 'research.documents.manage'] },
     { label: 'Lead Management', to: '/sales/lead-management', icon: Gauge, permission: ['leads.approve', 'research.review'] },
     { label: 'My Leads', to: '/sales/my-leads', icon: UserCircle, permission: 'leads.view' },
     { label: 'Campaigns', to: '/campaigns', icon: Rocket, permission: 'campaigns.view' },

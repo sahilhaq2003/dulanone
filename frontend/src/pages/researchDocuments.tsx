@@ -18,7 +18,7 @@ import { cn, fmtDate } from '@/lib/utils';
 type Box = 'uploaded' | 'assigned' | 'all';
 interface DocFile { id: number; filename: string; mime: string; sizeBytes: number; createdAt: string }
 interface ResearchDoc { id: number; title: string; category: string | null; notes: string | null; assignedToId: number | null; uploadedById: number; createdAt: string; viewedAt: string | null; uploadedBy: string | null; assignedTo: string | null; files: DocFile[]; canEdit: boolean; isNew: boolean }
-interface DocList { data: ResearchDoc[]; total: number; unseen: number; canUpload: boolean; isAdmin: boolean; categories: string[] }
+interface DocList { data: ResearchDoc[]; total: number; unseen: number; canUpload: boolean; seeAll: boolean; categories: string[] }
 
 const KEY = ['research-documents'];
 const DASHBOARD_LIMIT = 5;
@@ -28,7 +28,7 @@ const useDocs = (box: Box, q: string, limit: number, enabled = true) => useQuery
 export function ResearchDocumentsPage() {
   return (
     <div className="space-y-4">
-      <PageHeader title="Research documents" description="Research uploaded by the research team. Super admins can see every uploaded document." />
+      <PageHeader title="Research documents" description="Research uploaded by the research team. Super admins and roles allowed to view research documents see every document." />
       <ResearchDocuments mode="page" />
     </div>
   );
@@ -43,8 +43,9 @@ export function ResearchDocuments({ mode }: { mode: 'page' | 'researcher' | 'das
   const qc = useQueryClient();
   const [sp] = useSearchParams();
   const focusId = Number(sp.get('doc')) || null;
-  const { me } = useAuth();
-  const isAdmin = !!me?.isAdmin;
+  const { me, can } = useAuth();
+  // Super admins and roles with a research documents permission see every document.
+  const isAdmin = !!me?.isAdmin || can('research.documents.view') || can('research.documents.manage');
   const full = mode === 'page';
   // Researchers see their own uploads; super admins see every uploaded research document.
   const [box, setBox] = useState<Box>(isAdmin && mode !== 'researcher' ? 'all' : 'uploaded');

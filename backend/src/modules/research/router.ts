@@ -338,16 +338,19 @@ researchRouter.post('/research/:id/review', route(async (req, res) => {
 // ------------------------------------------------------------------ research documents
 /**
  * Researchers upload research documents (files + notes) and assign them to a
- * colleague. The uploader, the assignee and super admins can see them; the
- * assignee and super admins see them on their dashboard.
+ * colleague. The uploader and the assignee see them; super admins and roles
+ * with `research.documents.view` see all of them, and `research.documents.manage`
+ * also lets a role upload and change or delete any of them.
  */
 researchRouter.use('/research-documents', staffOnly);
 export const RESEARCH_DOC_CATEGORIES = ['Market research', 'Competitor analysis', 'Lead research', 'Content research', 'Client research', 'Other'] as const;
 
 type ResearchDocAccess = { uploadedById: number; assignedToId: number | null; deletedAt: Date | null };
-const canSeeDoc = (u: AuthUser, d: ResearchDocAccess) => u.kind !== 'CLIENT' && !d.deletedAt && (u.isAdmin || d.uploadedById === u.id || d.assignedToId === u.id);
-const canEditDoc = (u: AuthUser, d: ResearchDocAccess) => u.kind !== 'CLIENT' && !d.deletedAt && (u.isAdmin || d.uploadedById === u.id);
-const canUploadDocs = (u: AuthUser) => u.isAdmin || can(u, 'research.prospects') || isReviewer(u);
+const manageDocs = (u: AuthUser) => u.kind !== 'CLIENT' && (u.isAdmin || can(u, 'research.documents.manage'));
+const seeAllDocs = (u: AuthUser) => manageDocs(u) || (u.kind !== 'CLIENT' && can(u, 'research.documents.view'));
+const canSeeDoc = (u: AuthUser, d: ResearchDocAccess) => u.kind !== 'CLIENT' && !d.deletedAt && (seeAllDocs(u) || d.uploadedById === u.id || d.assignedToId === u.id);
+const canEditDoc = (u: AuthUser, d: ResearchDocAccess) => u.kind !== 'CLIENT' && !d.deletedAt && (manageDocs(u) || (d.uploadedById === u.id && can(u, 'research.prospects')));
+const canUploadDocs = (u: AuthUser) => manageDocs(u);
 
 /** File access for research document files (files router). Assignees may view, not change. */
 export async function canAccessResearchDocument(u: AuthUser, id: number, write = false): Promise<boolean> {
@@ -369,7 +372,7 @@ async function notifyAssignee(u: AuthUser, d: { id: number; title: string; categ
 researchRouter.get('/research-documents', route(async (req, res) => {
   const u = currentUser(req);
   const q = z.object({ box: z.enum(['uploaded', 'assigned', 'all']).default('assigned'), q: z.string().max(80).optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }).parse(req.query);
-  if (q.box === 'all' && !u.isAdmin) throw forbidden('Only a super admin can see every research document.');
+  if (q.box === 'all' && !seeAllDocs(u)) throw forbidden('You do not have permission to see every research document.');
   const where: Prisma.ResearchDocumentWhereInput[] = [{ deletedAt: null }, q.box === 'uploaded' ? { uploadedById: u.id } : q.box === 'assigned' ? { assignedToId: u.id } : {}];
   if (q.q) where.push({ OR: [{ title: { contains: q.q } }, { notes: { contains: q.q } }, { category: { contains: q.q } }] });
   const [rows, total, unseen] = await Promise.all([
@@ -381,7 +384,7 @@ researchRouter.get('/research-documents', route(async (req, res) => {
   const names = await userNames(rows.flatMap((r) => [r.uploadedById, r.assignedToId]));
   res.json({
     data: rows.map((r) => ({ ...r, uploadedBy: names[r.uploadedById] ?? null, assignedTo: r.assignedToId ? names[r.assignedToId] ?? null : null, files: files.filter((f) => f.entityId === r.id), canEdit: canEditDoc(u, r), isNew: r.assignedToId === u.id && !r.viewedAt })),
-    total, unseen, canUpload: canUploadDocs(u), isAdmin: u.isAdmin, categories: RESEARCH_DOC_CATEGORIES,
+    total, unseen, canUpload: canUploadDocs(u), seeAll: seeAllDocs(u), categories: RESEARCH_DOC_CATEGORIES,
   });
 }));
 
@@ -414,7 +417,7 @@ researchRouter.post('/research-documents/:id/share', route(async (req, res) => {
 researchRouter.put('/research-documents/:id', route(async (req, res) => {
   const u = currentUser(req);
   const d = await loadDoc(u, intParam(req.params.id));
-  if (!canEditDoc(u, d)) throw forbidden('Only the uploader or a super admin can change this document.');
+  if (!canEditDoc(u, d)) throw forbidden('You do not have permission to change this document.');
   const b = docBody.parse(req.body);
   await assertAssignee(b.assignedToId);
   const reassigned = (b.assignedToId ?? null) !== d.assignedToId;
@@ -434,7 +437,7 @@ researchRouter.post('/research-documents/:id/viewed', route(async (req, res) => 
 researchRouter.delete('/research-documents/:id', route(async (req, res) => {
   const u = currentUser(req);
   const d = await loadDoc(u, intParam(req.params.id));
-  if (!canEditDoc(u, d)) throw forbidden('Only the uploader or a super admin can delete this document.');
+  if (!canEditDoc(u, d)) throw forbidden('You do not have permission to delete this document.');
   await prisma.researchDocument.update({ where: { id: d.id }, data: { deletedAt: new Date() } });
   await audit(prisma, u.id, 'research_document.deleted', 'research_document', d.id, { title: d.title }, req.ip);
   res.status(204).end();
