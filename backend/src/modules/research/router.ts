@@ -13,8 +13,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { REFERENCE_PREFIXES, RESEARCH_SERVICES, EMAIL_REPLY_STATUSES } from '@dulan/domain';
 import { prisma, route, intParam, notFound, badRequest, forbidden, unprocessable, conflict, Prisma } from '../../lib/core.js';
-import { audit, activity, nextNumber, notify, usersWithPermission } from '../../lib/services.js';
-import { currentUser, can, scope, staffOnly, AuthUser } from '../../middleware/auth.js';
+import { audit, activity, nextNumber, notify, usersWithPermission, emitToUser } from '../../lib/services.js';
+import { currentUser, can, scope, staffOnly, AuthUser, invalidatePrincipal } from '../../middleware/auth.js';
 import { findDuplicates } from '../campaigns/router.js';
 import { userNames, campaignAccessWhere } from '../campaigns/service.js';
 
@@ -76,6 +76,43 @@ researchRouter.get('/research', route(async (req, res) => {
     total, page: q.page, pages: Math.ceil(total / pageSize),
     counts: Object.fromEntries(counts.map((c) => [c.status, c._count._all])), approver: isApprover(u), reviewer: isReviewer(u),
   });
+}));
+
+// ------------------------------------------------------------------ lead approvers (super admin)
+/**
+ * Super admins choose which roles may approve researched leads. Turning a role
+ * on grants `leads.approve` plus `research.review` (needed to open submissions);
+ * turning it off removes `leads.approve` only. Same effect as the Roles screen.
+ */
+const NON_APPROVER_ROLES = ['super_admin', 'client'];
+function assertSuperAdmin(u: AuthUser) { if (!u.isAdmin || u.kind === 'CLIENT') throw forbidden('Only a super admin can choose lead approvers.'); }
+
+researchRouter.get('/research/approvers', route(async (req, res) => {
+  assertSuperAdmin(currentUser(req));
+  const roles = await prisma.role.findMany({
+    where: { key: { notIn: NON_APPROVER_ROLES } },
+    include: { permissions: { where: { permission: { in: ['leads.approve', '*'] } } }, users: { where: { active: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } } },
+    orderBy: { name: 'asc' },
+  });
+  res.json({ data: roles.map((r) => ({ id: r.id, key: r.key, name: r.name, canApprove: r.permissions.length > 0, users: r.users })) });
+}));
+
+researchRouter.put('/research/approvers/:roleId', route(async (req, res) => {
+  const u = currentUser(req);
+  assertSuperAdmin(u);
+  const b = z.object({ canApprove: z.boolean() }).parse(req.body);
+  const role = await prisma.role.findUnique({ where: { id: intParam(req.params.roleId) }, include: { users: { select: { id: true } } } });
+  if (!role) throw notFound('Role not found.');
+  if (NON_APPROVER_ROLES.includes(role.key)) throw badRequest(role.key === 'super_admin' ? 'Super admins can always approve.' : 'Client portal users cannot approve leads.');
+  if (b.canApprove) {
+    await prisma.$transaction(['leads.approve', 'research.review'].map((permission) =>
+      prisma.rolePermission.upsert({ where: { roleId_permission: { roleId: role.id, permission } }, create: { roleId: role.id, permission, scope: 'all' }, update: {} })));
+  } else {
+    await prisma.rolePermission.deleteMany({ where: { roleId: role.id, permission: 'leads.approve' } });
+  }
+  role.users.forEach((x) => { invalidatePrincipal(x.id); emitToUser(x.id, 'permissions:changed', { roleId: role.id }); });
+  await audit(prisma, u.id, b.canApprove ? 'research.approver_added' : 'research.approver_removed', 'role', role.id, { role: role.key }, req.ip);
+  res.json({ ok: true });
 }));
 
 researchRouter.post('/research', route(async (req, res) => {

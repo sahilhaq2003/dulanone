@@ -7,11 +7,11 @@ import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient, QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, BookOpen, CheckCircle2, ChevronDown, ChevronRight, Download, FileSearch, Mail, Megaphone, Package, Paperclip, Pencil, Phone, Plus, Search, Send, ShieldCheck, Trash2, Upload, XCircle } from 'lucide-react';
+import { AlertTriangle, BookOpen, CheckCircle2, ChevronDown, ChevronRight, Download, FileSearch, Mail, Megaphone, Package, Paperclip, Pencil, Phone, Plus, Search, Send, ShieldCheck, Trash2, Upload, UserCheck, XCircle } from 'lucide-react';
 import { RESEARCH_SERVICES, EMAIL_REPLY_STATUSES } from '@dulan/domain';
 import { api, get, post, put, del, download, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { Badge, Button, Confirm, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, Select, Skeleton, Textarea, statusTone } from '@/components/ui';
+import { Badge, Button, Card, Confirm, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, Select, Skeleton, Textarea, statusTone } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
 import { cn, fmtDate, fmtDateTime, toLocalInput, fromLocalInput } from '@/lib/utils';
 import { ProbabilityInput } from './leadProfile';
@@ -95,6 +95,38 @@ function SalesResources() {
   );
 }
 
+/** Super admins choose which roles may approve researched leads (e.g. Marketing Manager). */
+function LeadApprovers() {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<number | null>(null);
+  const q = useQuery({ queryKey: ['research-approvers'], queryFn: () => get<{ data: { id: number; name: string; canApprove: boolean; users: { id: number; name: string }[] }[] }>('/research/approvers'), enabled: open });
+  async function toggle(id: number, canApprove: boolean, name: string) {
+    setBusy(id);
+    try { await put(`/research/approvers/${id}`, { canApprove }); toast.success(canApprove ? `${name} can now approve leads` : `${name} can no longer approve leads`); await qc.invalidateQueries({ queryKey: ['research-approvers'] }); }
+    catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
+  }
+  const roles = q.data?.data ?? [];
+  const on = roles.filter((r) => r.canApprove);
+  return (
+    <Card title="Lead approvers" actions={<Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{open ? 'Hide' : 'Manage'}</Button>}>
+      <p className="text-sm text-subtle">Choose which roles can approve, reject or return researched leads. Super admins can always approve. Everyone in a chosen role is notified of new submissions.</p>
+      {open && (q.isError ? <ErrorState error={q.error} retry={() => q.refetch()} /> : q.isLoading ? <Skeleton className="mt-3 h-40" /> : (
+        <>
+          <p className="mt-3 text-xs text-subtle">{on.length ? `Approvers now: Super Administrator, ${on.map((r) => r.name).join(', ')}` : 'Only super admins can approve right now.'}</p>
+          <ul className="mt-2 divide-y divide-border">{roles.map((r) => (
+            <li key={r.id} className="flex items-center justify-between gap-3 py-2">
+              <span className="min-w-0"><span className="flex items-center gap-2 text-sm font-medium">{r.name}{r.canApprove && <Badge tone="success"><UserCheck className="h-3 w-3" />Approver</Badge>}</span>
+                <span className="block truncate text-xs text-subtle">{r.users.length ? r.users.map((x) => x.name).join(', ') : 'No active users in this role'}</span></span>
+              <Button size="sm" variant={r.canApprove ? 'outline' : 'primary'} loading={busy === r.id} onClick={() => toggle(r.id, !r.canApprove, r.name)}>{r.canApprove ? 'Remove' : 'Allow approval'}</Button>
+            </li>
+          ))}</ul>
+        </>
+      ))}
+    </Card>
+  );
+}
+
 export function ResearchHome({ embedded }: { embedded?: boolean }) {
   const { me } = useAuth();
   const nav = useNavigate();
@@ -118,6 +150,7 @@ export function ResearchHome({ embedded }: { embedded?: boolean }) {
       <ResearchGuide />
       <SalesResources />
       <ResearchDocuments mode="researcher" />
+      {me?.isAdmin && <LeadApprovers />}
       {d?.reviewer && (
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant={scope === 'mine' ? 'primary' : 'outline'} onClick={() => setSp({ scope: 'mine' }, { replace: true })}>My research</Button>
