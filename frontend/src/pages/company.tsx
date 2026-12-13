@@ -2,43 +2,96 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ChevronLeft, Folder, MessageSquare, Plus, Smile, UserPlus } from 'lucide-react';
-import { get, post, download, newRequestKey, Paged } from '@/lib/api';
+import { ChevronLeft, Folder, FolderPlus, MessageSquare, Plus, Smile, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { get, post, patch, del, download, newRequestKey } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { Button, Card, DataTable, EmptyState, Field, Input, Modal, PageHeader, Select, Skeleton } from '@/components/ui';
+import { Button, Card, Confirm, DataTable, EmptyState, Field, Input, Modal, PageHeader, Select, Skeleton } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
 import { FilesPanel } from '@/modules/shared/FilesPanel';
 import { AssignDocumentModal, UserDocumentsPanel } from '@/modules/shared/UserDocuments';
 import { ResourceListPage } from '@/modules/resources/ResourcePages';
 import { cn, fmtDateTime, money, today, titleCase } from '@/lib/utils';
 
+interface DocFolder { id: number; title: string; parentId: number | null; memberIds: number[]; members: { id: number; name: string }[] }
+
+/** Create a folder or change who it is assigned to (super admins). */
+function FolderModal({ folder, open, onClose, onSaved }: { folder: DocFolder | null; open: boolean; onClose: () => void; onSaved: (id: number) => void }) {
+  const [title, setTitle] = useState('');
+  const [members, setMembers] = useState<{ id: number; name: string }[]>([]);
+  const [pick, setPick] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setTitle(folder?.title ?? ''); setMembers(folder?.members ?? []); setPick(null); } }, [open, folder]);
+  async function add(id: number | null) {
+    setPick(null);
+    if (!id || members.some((m) => m.id === id)) return;
+    let name = `User #${id}`;
+    try { const r = await get<{ data: { id: number; label: string }[] }>('/lookup/users', { ids: id }); name = r.data.find((x) => x.id === id)?.label ?? name; } catch { /* keep fallback */ }
+    setMembers((m) => [...m, { id, name }]);
+  }
+  async function save() {
+    setBusy(true);
+    try {
+      const body = { title: title.trim(), memberIds: members.map((m) => m.id) };
+      const r = folder ? await patch<{ data: { id: number } }>(`/files/folders/${folder.id}`, body) : await post<{ data: { id: number } }>('/files/folders', body);
+      toast.success(folder ? 'Folder updated' : 'Folder created');
+      onSaved(r.data.id); onClose();
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open={open} onOpenChange={(o) => !o && onClose()} title={folder ? `Folder: ${folder.title}` : 'New folder'} footer={<Button loading={busy} disabled={!title.trim()} onClick={save}>{folder ? 'Save' : 'Create folder'}</Button>}>
+      <div className="space-y-3">
+        <Field label="Folder name"><Input value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+        <Field label="Assign to users"><RefSelect resource="users" value={pick} onChange={add} placeholder="Add a user…" /></Field>
+        {members.length ? <ul className="flex flex-wrap gap-2">{members.map((m) => <li key={m.id} className="flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs">{m.name}<button type="button" aria-label={`Remove ${m.name}`} className="text-subtle hover:text-danger" onClick={() => setMembers(members.filter((x) => x.id !== m.id))}><X className="h-3 w-3" /></button></li>)}</ul>
+          : <p className="text-xs text-subtle">No users yet: only super admins can see this folder.</p>}
+        <p className="text-xs text-subtle">Assigned users can open this folder and upload, download and delete files in it.</p>
+      </div>
+    </Modal>
+  );
+}
+
 /**
- * Documents. Super admins see everything: documents assigned to users, the company
- * folders and the library. Everyone else sees only the documents assigned to them.
+ * Documents. Super admins see everything: documents assigned to users, every folder
+ * (and who it is assigned to) and the library. Everyone else sees the folders and
+ * documents assigned to them.
  */
 export function DocumentsPage() {
   const { me } = useAuth();
   const qc = useQueryClient();
   const isAdmin = !!me?.isAdmin;
-  const folders = useQuery({ queryKey: ['folders'], queryFn: () => get<Paged<any>>('/r/folders', { pageSize: 200 }), enabled: isAdmin });
+  const folders = useQuery({ queryKey: ['doc-folders'], queryFn: () => get<{ data: DocFolder[] }>('/files/folders') });
   const [sel, setSel] = useState<number | null>(null);
   const [assigning, setAssigning] = useState<{ id: number; filename: string } | null>(null);
-  if (!isAdmin) return (
-    <div className="space-y-4">
-      <PageHeader title="My documents" description="Documents assigned to you." />
-      <Card><UserDocumentsPanel isAdmin={false} /></Card>
-    </div>
+  const [editing, setEditing] = useState<{ folder: DocFolder | null } | null>(null);
+  const [trashing, setTrashing] = useState<DocFolder | null>(null);
+  const list = folders.data?.data ?? [];
+  const current = list.find((f) => f.id === sel) ?? null;
+  const folderList = (
+    <Card title={isAdmin ? 'Folders' : 'My folders'} actions={isAdmin && <Button size="sm" variant="outline" onClick={() => setEditing({ folder: null })}><FolderPlus className="h-4 w-4" />New folder</Button>}>
+      {list.length ? <ul className="space-y-0.5 text-sm">{list.map((f) => <li key={f.id}><button onClick={() => setSel(f.id)} className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted ${sel === f.id ? 'bg-muted font-medium' : ''}`} style={{ paddingLeft: f.parentId ? 20 : 8 }}><Folder className="h-4 w-4 shrink-0 text-subtle" aria-hidden /><span className="min-w-0 flex-1 truncate">{f.title}</span>{isAdmin && f.memberIds.length > 0 && <span className="flex items-center gap-0.5 text-xs text-subtle" title={f.members.map((m) => m.name).join(', ')}><Users className="h-3 w-3" />{f.memberIds.length}</span>}</button></li>)}</ul>
+        : <EmptyState title={isAdmin ? 'No folders yet' : 'No folders assigned to you yet'} />}
+    </Card>
+  );
+  const folderFiles = (
+    <Card title={current?.title ?? 'Select a folder'} actions={isAdmin && current && <span className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setEditing({ folder: current })}><Users className="h-4 w-4" />Assign users</Button><Button size="sm" variant="ghost" className="text-danger" aria-label="Delete folder" onClick={() => setTrashing(current)}><Trash2 className="h-4 w-4" /></Button></span>}>
+      {current ? <>
+        {isAdmin && <p className="mb-3 text-xs text-subtle">{current.members.length ? `Assigned to ${current.members.map((m) => m.name).join(', ')}` : 'Not assigned to anyone: only super admins can see it.'}</p>}
+        <FilesPanel entityType="folder" entityId={current.id} actions={isAdmin ? (f) => <button type="button" aria-label={`Assign ${f.filename}`} title="Assign to a user" className="inline-flex h-8 w-8 items-center justify-center rounded-md text-subtle transition-colors hover:bg-muted hover:text-fg" onClick={() => setAssigning(f)}><UserPlus className="h-4 w-4" /></button> : undefined} />
+      </> : <EmptyState title="Choose a folder on the left" />}
+    </Card>
   );
   return (
     <div className="space-y-4">
-      <PageHeader title="Documents" description="All documents. Assign a document to a user and only that user (and super admins) can see it." />
-      <Card title="Assigned documents"><UserDocumentsPanel isAdmin /></Card>
-      <AssignDocumentModal fileId={assigning?.id ?? null} filename={assigning?.filename} onClose={() => setAssigning(null)} onDone={() => qc.invalidateQueries({ queryKey: ['user-documents'] })} />
-      <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
-        <Card title="Folders"><ul className="space-y-0.5 text-sm">{folders.data?.data.filter((f) => f.status !== 'Trashed').map((f) => <li key={f.id}><button onClick={() => setSel(f.id)} className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted ${sel === f.id ? 'bg-muted font-medium' : ''}`} style={{ paddingLeft: f.parentId ? 20 : 8 }}><Folder className="h-4 w-4 text-subtle" aria-hidden />{f.title}</button></li>)}</ul></Card>
-        <Card title={sel ? folders.data?.data.find((f) => f.id === sel)?.title : 'Select a folder'}>{sel ? <FilesPanel entityType="folder" entityId={sel} actions={(f) => <button type="button" aria-label={`Assign ${f.filename}`} title="Assign to a user" className="inline-flex h-8 w-8 items-center justify-center rounded-md text-subtle transition-colors hover:bg-muted hover:text-fg" onClick={() => setAssigning(f)}><UserPlus className="h-4 w-4" /></button>} /> : <EmptyState title="Choose a folder on the left" />}</Card>
-      </div>
-      <ResourceListPage resourceKey="library-items" embedded />
+      <PageHeader title={isAdmin ? 'Documents' : 'My documents'} description={isAdmin ? 'All documents. Assign a folder or document to users and only they (and super admins) can see it.' : 'Folders and documents assigned to you.'} />
+      <div className="grid gap-4 lg:grid-cols-[260px_1fr]">{folderList}{folderFiles}</div>
+      <Card title={isAdmin ? 'Assigned documents' : 'Documents assigned to me'}><UserDocumentsPanel isAdmin={isAdmin} /></Card>
+      {isAdmin && <>
+        <AssignDocumentModal fileId={assigning?.id ?? null} filename={assigning?.filename} onClose={() => setAssigning(null)} onDone={() => qc.invalidateQueries({ queryKey: ['user-documents'] })} />
+        <FolderModal open={!!editing} folder={editing?.folder ?? null} onClose={() => setEditing(null)} onSaved={(id) => { setSel(id); qc.invalidateQueries({ queryKey: ['doc-folders'] }); }} />
+        <Confirm open={!!trashing} onOpenChange={(o) => !o && setTrashing(null)} title={`Delete folder "${trashing?.title ?? ''}"?`} body="The folder is moved to the trash and its users lose access." confirmLabel="Delete" danger
+          onConfirm={async () => { try { await del(`/files/folders/${trashing!.id}`); setSel(null); qc.invalidateQueries({ queryKey: ['doc-folders'] }); } catch (e) { toast.error((e as Error).message); throw e; } }} />
+        <ResourceListPage resourceKey="library-items" embedded />
+      </>}
     </div>
   );
 }

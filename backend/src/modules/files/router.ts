@@ -74,11 +74,19 @@ export async function canViewPackage(u: AuthUser, packageId: number): Promise<bo
 export const USER_DOCUMENT = 'user_document';
 const isSuperAdmin = (u: AuthUser) => u.isAdmin && u.kind !== 'CLIENT';
 
+/** User ids a folder is assigned to (folders.memberIds). */
+const memberList = (v: unknown): number[] => (Array.isArray(v) ? v.filter((x): x is number => Number.isInteger(x)) : []);
+async function folderMembers(folderId: number): Promise<number[]> {
+  const f = await prisma.folder.findUnique({ where: { id: folderId }, select: { memberIds: true, status: true } });
+  return f && f.status !== 'Trashed' ? memberList(f.memberIds) : [];
+}
+
 export async function canAccessEntity(u: AuthUser, entityType: string, entityId: number | null, write = false): Promise<boolean> {
   if (entityType === 'package' && !write) return !!entityId && canViewPackage(u, entityId);
   if (entityType === 'user_avatar') return u.kind !== 'CLIENT' || entityId === u.id;
-  // Company folders: the full document library is for super admins only.
-  if (entityType === 'folder' || entityType === 'orphan') return isSuperAdmin(u);
+  // Company folders: super admins see them all; a folder assigned to users is theirs to use too.
+  if (entityType === 'orphan') return isSuperAdmin(u);
+  if (entityType === 'folder') return isSuperAdmin(u) || (!!entityId && u.kind !== 'CLIENT' && (await folderMembers(entityId)).includes(u.id));
   // Documents assigned to one user: super admins manage them; the assignee views them.
   if (entityType === USER_DOCUMENT) return isSuperAdmin(u) || (!write && u.kind !== 'CLIENT' && entityId === u.id);
   if (entityType === 'cheque') return can(u, 'finance.cheques.manage');
@@ -153,6 +161,70 @@ filesRouter.get('/', route(async (req, res) => {
     select: { id: true, filename: true, mime: true, sizeBytes: true, createdAt: true, visibility: true, uploadedBy: { select: { id: true, name: true } } }, orderBy: { createdAt: 'desc' },
   });
   res.json({ data: rows });
+}));
+
+// ------------------------------------------------------------------ assigned folders
+/** Folders: super admins get every folder (with its users); everyone else gets the folders assigned to them. */
+filesRouter.get('/folders', route(async (req, res) => {
+  const u = currentUser(req);
+  if (u.kind === 'CLIENT') throw forbidden();
+  const admin = isSuperAdmin(u);
+  const rows = await prisma.folder.findMany({ where: { status: { not: 'Trashed' } }, select: { id: true, title: true, parentId: true, scope: true, memberIds: true, createdAt: true }, orderBy: { title: 'asc' } });
+  const list = rows.map((f) => ({ ...f, memberIds: memberList(f.memberIds) })).filter((f) => admin || f.memberIds.includes(u.id));
+  const ids = [...new Set(list.flatMap((f) => f.memberIds))];
+  const users = ids.length ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }) : [];
+  const byId = new Map(users.map((x) => [x.id, x]));
+  res.json({ data: list.map((f) => ({ ...f, members: f.memberIds.map((id) => byId.get(id)).filter(Boolean) })), isAdmin: admin });
+}));
+
+const folderBody = z.object({ title: z.string().trim().min(1).max(190), parentId: z.number().int().positive().nullish(), memberIds: z.array(z.number().int().positive()).max(200).default([]) });
+
+async function staffIds(ids: number[]) {
+  const ok = await prisma.user.findMany({ where: { id: { in: [...new Set(ids)] }, kind: { not: 'CLIENT' } }, select: { id: true } });
+  return ok.map((x) => x.id);
+}
+
+async function notifyFolder(u: AuthUser, folder: { id: number; title: string }, userIds: number[]) {
+  const to = userIds.filter((id) => id !== u.id);
+  if (!to.length) return;
+  await notify({ userIds: to, type: 'documents.folder_assigned', title: `Folder shared with you: ${folder.title}`, body: `${u.name} gave you access to the folder "${folder.title}". Open Documents to use it.`, entityType: 'folder', entityId: folder.id, link: '/documents' });
+}
+
+filesRouter.post('/folders', route(async (req, res) => {
+  const u = currentUser(req);
+  if (!isSuperAdmin(u)) throw forbidden('Only a super administrator can create folders.');
+  const b = folderBody.parse(req.body);
+  const memberIds = await staffIds(b.memberIds);
+  const folder = await prisma.folder.create({ data: { title: b.title, parentId: b.parentId ?? null, scope: memberIds.length ? 'Private' : 'Company', memberIds } });
+  await audit(prisma, u.id, 'folder.created', 'folder', folder.id, { title: folder.title, memberIds }, req.ip);
+  await notifyFolder(u, folder, memberIds);
+  res.status(201).json({ data: folder });
+}));
+
+filesRouter.patch('/folders/:id', route(async (req, res) => {
+  const u = currentUser(req);
+  if (!isSuperAdmin(u)) throw forbidden('Only a super administrator can change folders.');
+  const id = intParam(req.params.id);
+  const before = await prisma.folder.findUnique({ where: { id } });
+  if (!before) throw notFound();
+  const b = folderBody.partial().parse(req.body);
+  const memberIds = b.memberIds ? await staffIds(b.memberIds) : undefined;
+  const folder = await prisma.folder.update({ where: { id }, data: { ...(b.title ? { title: b.title } : {}), ...(memberIds ? { memberIds, scope: memberIds.length ? 'Private' : 'Company' } : {}) } });
+  if (memberIds) {
+    const old = memberList(before.memberIds);
+    await audit(prisma, u.id, 'folder.members_changed', 'folder', id, { before: old, after: memberIds }, req.ip);
+    await notifyFolder(u, folder, memberIds.filter((x) => !old.includes(x)));
+  }
+  res.json({ data: folder });
+}));
+
+filesRouter.delete('/folders/:id', route(async (req, res) => {
+  const u = currentUser(req);
+  if (!isSuperAdmin(u)) throw forbidden('Only a super administrator can delete folders.');
+  const id = intParam(req.params.id);
+  const f = await prisma.folder.update({ where: { id }, data: { status: 'Trashed' } }).catch(() => { throw notFound(); });
+  await audit(prisma, u.id, 'folder.trashed', 'folder', id, { title: f.title }, req.ip);
+  res.status(204).end();
 }));
 
 /** Assigned documents: super admins see every assignment (optionally one user's); everyone else sees their own. */
