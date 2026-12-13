@@ -7,7 +7,8 @@ import { useSearchParams } from 'react-router-dom';
 import { Badge, Button, Card, Confirm, DataTable, EmptyState, Field, Input, Modal, PageHeader, Pagination, Select, Skeleton, Textarea, TabsBar, TabPanel, statusTone } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
 import { fmtDateTime, titleCase } from '@/lib/utils';
-import { Trash2 } from 'lucide-react';
+import { FileText, Trash2 } from 'lucide-react';
+import { UserDocumentsPanel, uploadUserDocuments } from '@/modules/shared/UserDocuments';
 
 export function UsersAdmin() {
   const qc = useQueryClient();
@@ -19,6 +20,9 @@ export function UsersAdmin() {
   const roles = useQuery({ queryKey: ['admin-roles'], queryFn: () => get<{ data: any[] }>('/admin/roles') });
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ name: '', email: '', roleId: 0, managerId: null as number | null, employeeId: null as number | null });
+  const [docs, setDocs] = useState<File[]>([]);
+  const [docsFor, setDocsFor] = useState<any | null>(null);
+  const isSuper = !!me?.isAdmin;
   return (
     <div className="space-y-4">
       <PageHeader title="Users" description="New users receive a single-use link to set their own password. No default passwords are ever issued." actions={<Button onClick={() => setOpen(true)}>Invite user</Button>} />
@@ -29,17 +33,19 @@ export function UsersAdmin() {
         { key: 'mfaEnabled', header: 'MFA', cell: (u) => (u.mfaEnabled ? <Badge tone="success">On</Badge> : <Badge>Off</Badge>) },
         { key: 'lastLoginAt', header: 'Last login', cell: (u) => fmtDateTime(u.lastLoginAt) },
         { key: 'active', header: 'Status', cell: (u) => <Badge tone={u.active ? 'success' : 'danger'}>{u.active ? 'Active' : 'Disabled'}</Badge> },
-        { key: 'a', header: '', cell: (u) => u.id !== me?.id && <span className="flex gap-1"><Button size="sm" variant="outline" onClick={async () => { const r = await post<{ resetLink?: string }>(`/admin/users/${u.id}/reset-password`); toast.success(r.resetLink ? `Reset link (SMTP not configured): ${r.resetLink}` : 'Reset link emailed', { duration: 15000 }); }}>Reset password</Button><Button size="sm" variant="ghost" onClick={async () => { await patch(`/admin/users/${u.id}`, { active: !u.active }); users.refetch(); }}>{u.active ? 'Disable' : 'Enable'}</Button>{can('admin.delete') && <Button size="sm" variant="ghost" className="text-danger" aria-label={`Delete ${u.name}`} onClick={() => setRemoving(u)}><Trash2 className="h-4 w-4" /></Button>}</span> },
+        { key: 'a', header: '', cell: (u) => u.id !== me?.id && <span className="flex gap-1"><Button size="sm" variant="outline" onClick={async () => { const r = await post<{ resetLink?: string }>(`/admin/users/${u.id}/reset-password`); toast.success(r.resetLink ? `Reset link (SMTP not configured): ${r.resetLink}` : 'Reset link emailed', { duration: 15000 }); }}>Reset password</Button><Button size="sm" variant="ghost" onClick={async () => { await patch(`/admin/users/${u.id}`, { active: !u.active }); users.refetch(); }}>{u.active ? 'Disable' : 'Enable'}</Button>{isSuper && <Button size="sm" variant="outline" onClick={() => setDocsFor(u)}><FileText className="h-4 w-4" />Documents</Button>}{can('admin.delete') && <Button size="sm" variant="ghost" className="text-danger" aria-label={`Delete ${u.name}`} onClick={() => setRemoving(u)}><Trash2 className="h-4 w-4" /></Button>}</span> },
       ]} />
       <Pagination page={page} pages={users.data?.pages ?? 1} onPage={setPage} />
       <Confirm open={!!removing} onOpenChange={(o) => !o && setRemoving(null)} danger confirmLabel="Delete user" title={`Delete ${removing?.name ?? ''} permanently?`}
         body="The user is signed out everywhere and removed. If this person has work history (time entries, timesheets, payroll, invoices), their login, name, email and personal details are erased and that history stays in the books as “Deleted user”. A copy stays in the Activity Log."
         onConfirm={async () => { try { await del(`/r/users/${removing.id}?permanent=true`); toast.success('User deleted'); users.refetch(); } catch (e) { toast.error((e as Error).message); throw e; } }} />
-      <Modal open={open} onOpenChange={setOpen} title="Invite user" footer={<Button onClick={async () => { try { const r = await post<{ inviteLink?: string }>('/admin/users', { ...f, managerId: f.managerId ?? undefined, employeeId: f.employeeId ?? undefined }); toast.success(r.inviteLink ? `Invitation link (SMTP not configured): ${r.inviteLink}` : 'Invitation sent', { duration: 20000 }); setOpen(false); qc.invalidateQueries({ queryKey: ['admin-users'] }); } catch (e) { toast.error((e as Error).message); } }}>Send invitation</Button>}>
+      <Modal wide open={!!docsFor} onOpenChange={(o) => !o && setDocsFor(null)} title={`Documents for ${docsFor?.name ?? ''}`}>{docsFor && <UserDocumentsPanel userId={docsFor.id} isAdmin />}</Modal>
+      <Modal open={open} onOpenChange={setOpen} title="Invite user" footer={<Button onClick={async () => { try { const r = await post<{ data: { id: number }; inviteLink?: string }>('/admin/users', { ...f, managerId: f.managerId ?? undefined, employeeId: f.employeeId ?? undefined }); toast.success(r.inviteLink ? `Invitation link (SMTP not configured): ${r.inviteLink}` : 'Invitation sent', { duration: 20000 }); if (docs.length) { try { await uploadUserDocuments(r.data.id, docs); toast.success(`${docs.length} document(s) assigned to ${f.name}`); } catch (e) { toast.error(`User created, but the documents were not uploaded: ${(e as Error).message}`); } } setDocs([]); setOpen(false); qc.invalidateQueries({ queryKey: ['admin-users'] }); } catch (e) { toast.error((e as Error).message); } }}>Send invitation</Button>}>
         <div className="grid gap-3"><Field label="Name"><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field><Field label="Email"><Input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
           <Field label="Role"><Select value={f.roleId || ''} onChange={(e) => setF({ ...f, roleId: Number(e.target.value) })}><option value="">Select…</option>{roles.data?.data.filter((r) => r.key !== 'client').map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select></Field>
           <Field label="Manager"><RefSelect resource="users" value={f.managerId} onChange={(v) => setF({ ...f, managerId: v })} /></Field>
-          <Field label="Link to employee profile"><RefSelect resource="employees" value={f.employeeId} onChange={(v) => setF({ ...f, employeeId: v })} /></Field></div>
+          <Field label="Link to employee profile"><RefSelect resource="employees" value={f.employeeId} onChange={(v) => setF({ ...f, employeeId: v })} /></Field>
+          {isSuper && <Field label="Documents for this user (optional)"><input type="file" multiple className="block w-full text-sm" onChange={(e) => setDocs(Array.from(e.target.files ?? []))} />{docs.length > 0 && <p className="mt-1 text-xs text-subtle">{docs.length} file(s) will be assigned to this user. Only they and super admins can see them.</p>}</Field>}</div>
       </Modal>
     </div>
   );

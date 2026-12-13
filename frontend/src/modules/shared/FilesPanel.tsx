@@ -10,7 +10,7 @@ import { fmtDate } from '@/lib/utils';
 
 interface FileRow { id: number; filename: string; mime: string; sizeBytes: number; createdAt: string; uploadedBy?: { name: string } | null }
 
-export function FilesPanel({ entityType, entityId, readOnly, leading }: { entityType: string; entityId: number; readOnly?: boolean; leading?: (preview: (t: PreviewTarget) => void) => ReactNode }) {
+export function FilesPanel({ entityType, entityId, readOnly, leading, actions }: { entityType: string; entityId: number; readOnly?: boolean; leading?: (preview: (t: PreviewTarget) => void) => ReactNode; actions?: (f: FileRow) => ReactNode }) {
   const qc = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -40,7 +40,7 @@ export function FilesPanel({ entityType, entityId, readOnly, leading }: { entity
               meta={[fileSize(f.sizeBytes), fmtDate(f.createdAt), f.uploadedBy?.name].filter(Boolean).join(' · ')}
               onPreview={() => setPreview({ title: f.filename, path: `/files/${f.id}/download`, query: { inline: 1 }, mime: f.mime })}
               onDownload={() => download(`/files/${f.id}/download`).catch((e) => toast.error((e as Error).message))}
-              extra={!readOnly ? <button type="button" aria-label={`Delete ${f.filename}`} title="Delete" className="inline-flex h-8 w-8 items-center justify-center rounded-md text-subtle transition-colors hover:bg-danger/10 hover:text-danger" onClick={async () => { await del(`/files/${f.id}`); qc.invalidateQueries({ queryKey: key }); }}><Trash2 className="h-4 w-4" /></button> : undefined} />
+              extra={!readOnly || actions ? <span className="flex">{actions?.(f)}{!readOnly && <button type="button" aria-label={`Delete ${f.filename}`} title="Delete" className="inline-flex h-8 w-8 items-center justify-center rounded-md text-subtle transition-colors hover:bg-danger/10 hover:text-danger" onClick={async () => { await del(`/files/${f.id}`); qc.invalidateQueries({ queryKey: key }); }}><Trash2 className="h-4 w-4" /></button>}</span> : undefined} />
           ))}
         </div>
       ) : <EmptyState title="No files" icon={<FileText className="h-6 w-6" />} />}

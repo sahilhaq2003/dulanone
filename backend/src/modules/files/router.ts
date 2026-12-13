@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { prisma, route, intParam, notFound, forbidden, badRequest } from '../../lib/core.js';
 import { sha256, randomToken, sniffUpload, safeFilename } from '../../lib/security.js';
-import { audit } from '../../lib/services.js';
+import { audit, notify } from '../../lib/services.js';
 import { AuthUser, currentUser, can } from '../../middleware/auth.js';
 import { resourceDef, scopeWhere } from '../resources/router.js';
 import { canAccessTrial } from '../campaigns/service.js';
@@ -70,10 +70,17 @@ export async function canViewPackage(u: AuthUser, packageId: number): Promise<bo
   return (await prisma.campaignPackage.count({ where: { packageId, campaign: { status: { not: 'Archived' } } } })) > 0;
 }
 
+/** Files assigned to a single user (Documents page → My documents). entityId is the user's id. */
+export const USER_DOCUMENT = 'user_document';
+const isSuperAdmin = (u: AuthUser) => u.isAdmin && u.kind !== 'CLIENT';
+
 export async function canAccessEntity(u: AuthUser, entityType: string, entityId: number | null, write = false): Promise<boolean> {
   if (entityType === 'package' && !write) return !!entityId && canViewPackage(u, entityId);
   if (entityType === 'user_avatar') return u.kind !== 'CLIENT' || entityId === u.id;
-  if (entityType === 'folder' || entityType === 'orphan') return can(u, write ? 'documents.manage' : 'documents.view');
+  // Company folders: the full document library is for super admins only.
+  if (entityType === 'folder' || entityType === 'orphan') return isSuperAdmin(u);
+  // Documents assigned to one user: super admins manage them; the assignee views them.
+  if (entityType === USER_DOCUMENT) return isSuperAdmin(u) || (!write && u.kind !== 'CLIENT' && entityId === u.id);
   if (entityType === 'cheque') return can(u, 'finance.cheques.manage');
   // Service cycle agreements (client profile → Services).
   if (entityType === 'subscription') return !!entityId && canAccessSubscriptionFile(u, entityId, write);
@@ -133,6 +140,7 @@ filesRouter.post('/', upload.array('files', 10), route(async (req, res) => {
   const saved = [];
   for (const f of files) saved.push(await saveFile(u, f, body.entityType, body.entityId ?? null, { folderId: body.folderId, visibility: u.kind === 'CLIENT' ? 'client' : 'internal' }));
   await audit(prisma, u.id, 'file.uploaded', body.entityType, body.entityId ?? null, { files: saved.map((s) => ({ id: s.id, name: s.filename, size: s.sizeBytes })) }, req.ip);
+  if (body.entityType === USER_DOCUMENT && body.entityId) await notifyAssigned(u, body.entityId, saved.map((s) => s.filename));
   res.status(201).json({ data: saved.map(({ storageKey: _k, ...rest }) => rest) });
 }));
 
@@ -146,6 +154,54 @@ filesRouter.get('/', route(async (req, res) => {
   });
   res.json({ data: rows });
 }));
+
+/** Assigned documents: super admins see every assignment (optionally one user's); everyone else sees their own. */
+filesRouter.get('/user-documents', route(async (req, res) => {
+  const u = currentUser(req);
+  if (u.kind === 'CLIENT') throw forbidden();
+  const q = z.object({ userId: z.coerce.number().int().positive().optional() }).parse(req.query);
+  const admin = isSuperAdmin(u);
+  const userId = admin ? q.userId : u.id;
+  const rows = await prisma.fileObject.findMany({
+    where: { entityType: USER_DOCUMENT, deletedAt: null, ...(userId ? { entityId: userId } : {}) },
+    select: { id: true, entityId: true, filename: true, mime: true, sizeBytes: true, createdAt: true, uploadedBy: { select: { id: true, name: true } } },
+    orderBy: { createdAt: 'desc' }, take: 500,
+  });
+  const ids = [...new Set(rows.map((r) => r.entityId).filter((x): x is number => !!x))];
+  const users = ids.length ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, email: true } }) : [];
+  const byId = new Map(users.map((x) => [x.id, x]));
+  res.json({ data: rows.map((r) => ({ ...r, assignedTo: r.entityId ? byId.get(r.entityId) ?? null : null })), isAdmin: admin });
+}));
+
+/**
+ * Assign a document to a user (super admins). An assigned document moves to the new user;
+ * a company folder document is copied, so the folder keeps its original.
+ */
+filesRouter.post('/:id/assign', route(async (req, res) => {
+  const u = currentUser(req);
+  if (!isSuperAdmin(u)) throw forbidden('Only a super administrator can assign documents.');
+  const { userId } = z.object({ userId: z.coerce.number().int().positive() }).parse(req.body);
+  const f = await prisma.fileObject.findUnique({ where: { id: intParam(req.params.id) } });
+  if (!f || f.deletedAt) throw notFound();
+  const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, kind: true } });
+  if (!target || target.kind === 'CLIENT') throw badRequest('Choose a staff user.');
+  let saved;
+  if (f.entityType === USER_DOCUMENT) {
+    saved = await prisma.fileObject.update({ where: { id: f.id }, data: { entityId: userId } });
+  } else if (f.entityType === 'folder' || f.entityType === 'orphan') {
+    let data: Buffer;
+    try { data = await (await storage(f.storage === 's3' ? 's3' : 'local')).get(f.storageKey); } catch { throw notFound('File content is missing from storage.'); }
+    saved = await saveFile(u, { buffer: data, originalname: f.filename }, USER_DOCUMENT, userId);
+  } else throw badRequest('Only company folder documents can be assigned.');
+  await audit(prisma, u.id, 'file.assigned', USER_DOCUMENT, userId, { fileId: saved.id, sourceFileId: f.id, name: saved.filename }, req.ip);
+  await notifyAssigned(u, userId, [saved.filename]);
+  res.json({ data: { id: saved.id } });
+}));
+
+async function notifyAssigned(u: AuthUser, userId: number, names: string[]) {
+  if (userId === u.id || !names.length) return;
+  await notify({ userIds: [userId], type: 'documents.assigned', title: names.length === 1 ? `Document for you: ${names[0]}` : `${names.length} documents for you`, body: `${u.name} assigned ${names.length === 1 ? 'a document' : 'documents'} to you. Open Documents to view.`, entityType: USER_DOCUMENT, entityId: userId, link: '/documents' });
+}
 
 filesRouter.get('/:id/download', route(async (req, res) => {
   const u = currentUser(req);

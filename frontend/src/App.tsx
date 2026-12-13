@@ -118,7 +118,7 @@ export default function App() {
                 <Route path="finance/payroll" element={S(<P.Payroll />)} />
                 <Route path="finance/team-payments" element={S(<P.TeamPayments />, 'finance.team_payments.manage')} />
                 <Route path="finance/reports" element={S(<P.FinReports />, 'finance.reports')} />
-                <Route path="documents" element={S(<P.Documents />, 'documents.view')} />
+                <Route path="documents" element={S(<P.Documents />)} />
                 <Route path="chat" element={S(<P.Chat />, 'chat.use')} />
                 <Route path="chat/:id" element={S(<P.Chat />, 'chat.use')} />
                 <Route path="reports" element={S(<P.Reports />, 'reports.view')} />

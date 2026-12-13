@@ -2,24 +2,41 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ChevronLeft, Folder, MessageSquare, Plus, Smile } from 'lucide-react';
+import { ChevronLeft, Folder, MessageSquare, Plus, Smile, UserPlus } from 'lucide-react';
 import { get, post, download, newRequestKey, Paged } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { Button, Card, DataTable, EmptyState, Field, Input, Modal, PageHeader, Select, Skeleton } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
 import { FilesPanel } from '@/modules/shared/FilesPanel';
+import { AssignDocumentModal, UserDocumentsPanel } from '@/modules/shared/UserDocuments';
 import { ResourceListPage } from '@/modules/resources/ResourcePages';
 import { cn, fmtDateTime, money, today, titleCase } from '@/lib/utils';
 
+/**
+ * Documents. Super admins see everything: documents assigned to users, the company
+ * folders and the library. Everyone else sees only the documents assigned to them.
+ */
 export function DocumentsPage() {
-  const folders = useQuery({ queryKey: ['folders'], queryFn: () => get<Paged<any>>('/r/folders', { pageSize: 200 }) });
+  const { me } = useAuth();
+  const qc = useQueryClient();
+  const isAdmin = !!me?.isAdmin;
+  const folders = useQuery({ queryKey: ['folders'], queryFn: () => get<Paged<any>>('/r/folders', { pageSize: 200 }), enabled: isAdmin });
   const [sel, setSel] = useState<number | null>(null);
+  const [assigning, setAssigning] = useState<{ id: number; filename: string } | null>(null);
+  if (!isAdmin) return (
+    <div className="space-y-4">
+      <PageHeader title="My documents" description="Documents assigned to you." />
+      <Card><UserDocumentsPanel isAdmin={false} /></Card>
+    </div>
+  );
   return (
     <div className="space-y-4">
-      <PageHeader title="Documents" description="Company folders. Files on clients, projects, tasks and content live on those records." />
+      <PageHeader title="Documents" description="All documents. Assign a document to a user and only that user (and super admins) can see it." />
+      <Card title="Assigned documents"><UserDocumentsPanel isAdmin /></Card>
+      <AssignDocumentModal fileId={assigning?.id ?? null} filename={assigning?.filename} onClose={() => setAssigning(null)} onDone={() => qc.invalidateQueries({ queryKey: ['user-documents'] })} />
       <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
         <Card title="Folders"><ul className="space-y-0.5 text-sm">{folders.data?.data.filter((f) => f.status !== 'Trashed').map((f) => <li key={f.id}><button onClick={() => setSel(f.id)} className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted ${sel === f.id ? 'bg-muted font-medium' : ''}`} style={{ paddingLeft: f.parentId ? 20 : 8 }}><Folder className="h-4 w-4 text-subtle" aria-hidden />{f.title}</button></li>)}</ul></Card>
-        <Card title={sel ? folders.data?.data.find((f) => f.id === sel)?.title : 'Select a folder'}>{sel ? <FilesPanel entityType="folder" entityId={sel} /> : <EmptyState title="Choose a folder on the left" />}</Card>
+        <Card title={sel ? folders.data?.data.find((f) => f.id === sel)?.title : 'Select a folder'}>{sel ? <FilesPanel entityType="folder" entityId={sel} actions={(f) => <button type="button" aria-label={`Assign ${f.filename}`} title="Assign to a user" className="inline-flex h-8 w-8 items-center justify-center rounded-md text-subtle transition-colors hover:bg-muted hover:text-fg" onClick={() => setAssigning(f)}><UserPlus className="h-4 w-4" /></button>} /> : <EmptyState title="Choose a folder on the left" />}</Card>
       </div>
       <ResourceListPage resourceKey="library-items" embedded />
     </div>

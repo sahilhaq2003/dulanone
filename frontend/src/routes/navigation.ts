@@ -74,7 +74,7 @@ export const NAVIGATION: NavGroup[] = [
     { label: 'Departments', to: '/r/departments', icon: Network, permission: 'employees.view' },
     { label: 'Service Catalogue', to: '/r/services', icon: Boxes, permission: 'services.view' },
     { label: 'Service Packages', to: '/r/packages', icon: Package, permission: 'services.view' },
-    { label: 'Documents', to: '/documents', icon: FolderOpen, permission: 'documents.view' },
+    { label: 'Documents', to: '/documents', icon: FolderOpen },
     { label: 'Internal Chat', to: '/chat', icon: MessageSquare, permission: 'chat.use' },
     { label: 'Reports Centre', to: '/reports', icon: BarChart3, permission: 'reports.view' },
   ] },
