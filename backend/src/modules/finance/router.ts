@@ -110,6 +110,35 @@ financeRouter.post('/finance/invoices/preview-pdf', route(async (req, res) => {
 }));
 
 /** A client's billing details and contacts, to fill the invoice form's Bill To. */
+/**
+ * Save billing details typed on the invoice form back to the client profile (e.g. a missing address),
+ * so the next invoice is filled in automatically. Issued invoices keep their own snapshot.
+ */
+financeRouter.put('/finance/clients/:id/billing', route(async (req, res) => {
+  const u = currentUser(req);
+  assertCan(u, 'finance.invoices.manage');
+  if (!can(u, 'clients.edit')) throw forbidden('You need permission to edit clients to update the client profile.');
+  const b = billingOverrideSchema.parse(req.body);
+  const id = intParam(req.params.id);
+  const out = await prisma.$transaction(async (tx) => {
+    const c = await tx.client.findUnique({ where: { id } });
+    if (!c) throw notFound();
+    const t = (v?: string) => (v === undefined ? undefined : v.trim() || null);
+    const data: Record<string, string | null | undefined> = {
+      registrationNo: t(b.registrationNo), tin: t(b.tin), vatNumber: t(b.vat), phone2: t(b.phone2), billingEmail: t(b.email),
+      ...(b.phone !== undefined && !c.phone ? { phone: t(b.phone) } : {}),
+    };
+    // A client without a registered address gets it there; otherwise it becomes the billing address.
+    if (b.address !== undefined) { if (!c.address?.trim()) data.address = t(b.address); else data.billingAddress = t(b.address) === c.address.trim() ? null : t(b.address); }
+    for (const k of Object.keys(data)) if (data[k] === undefined) delete data[k];
+    if (!Object.keys(data).length) throw badRequest('Nothing to save to the client profile.');
+    await tx.client.update({ where: { id }, data });
+    await audit(tx, u.id, 'client.billing_updated_from_invoice', 'client', id, { fields: Object.keys(data) });
+    return clientBilling(tx, id);
+  });
+  res.json({ data: out });
+}));
+
 financeRouter.get('/finance/clients/:id/billing', route(async (req, res) => {
   assertCan(currentUser(req), 'finance.invoices.manage');
   const id = intParam(req.params.id);

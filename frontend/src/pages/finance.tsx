@@ -88,11 +88,28 @@ const BILLING_FIELDS: { key: keyof Billing; label: string; multiline?: boolean }
 function BillToPanel({ clientId, contactId, setContactId, overrides, setOverrides }: { clientId: number; contactId: number | null; setContactId: (id: number | null) => void; overrides: Partial<Billing>; setOverrides: (o: Partial<Billing>) => void }) {
   const q = useQuery({ queryKey: ['client-billing', clientId, contactId], queryFn: () => get<{ data: { billing: Billing & { contactId: number | null }; contacts: { id: number; name: string; role: string | null; isPrimary: boolean; isBilling: boolean }[] } }>(`/finance/clients/${clientId}/billing`, { contactId: contactId ?? undefined }) });
   const [editing, setEditing] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const { can } = useAuth();
+  const qc = useQueryClient();
   if (q.isError) return <ErrorState error={q.error} />;
   if (!q.data) return <Skeleton className="h-28" />;
   const { billing, contacts } = q.data.data;
   const value = (k: keyof Billing) => overrides[k] ?? billing[k] ?? '';
   const shown = BILLING_FIELDS.filter((f) => value(f.key).trim());
+  const profileKeys = ['address', 'registrationNo', 'phone', 'phone2', 'email', 'tin', 'vat'] as const;
+  const toProfile = Object.fromEntries(profileKeys.filter((k) => overrides[k] !== undefined && overrides[k] !== billing[k]).map((k) => [k, overrides[k]]));
+  const saveToProfile = async () => {
+    setSavingProfile(true);
+    try {
+      await put(`/finance/clients/${clientId}/billing`, toProfile);
+      const rest = { ...overrides };
+      for (const k of Object.keys(toProfile)) delete rest[k as keyof Billing];
+      setOverrides(rest);
+      await qc.invalidateQueries({ queryKey: ['client-billing', clientId] });
+      toast.success('Saved to the client profile. Future invoices fill these in automatically.');
+    } catch (e) { toast.error((e as Error).message); } finally { setSavingProfile(false); }
+  };
+  const noAddress = !billing.address?.trim();
   return (
     <div className="rounded-lg border border-border p-3">
       <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -117,11 +134,24 @@ function BillToPanel({ clientId, contactId, setContactId, overrides, setOverride
           ))}
           {Object.keys(overrides).length > 0 && <div className="sm:col-span-2"><Button variant="outline" size="sm" onClick={() => setOverrides({})}>Use the client profile again</Button></div>}
         </div>
-      ) : (
+      ) : (<>
+        {noAddress && !editing && (
+          <div className="mb-3 rounded-md border border-warning/40 bg-warning/5 p-2">
+            <Field label="Client address" help="This client has no address yet. Type it here; it prints under Bill To on this invoice.">
+              <Textarea rows={3} placeholder="Building / street, city, country (one per line)" value={overrides.address ?? ''} onChange={(e) => setOverrides({ ...overrides, address: e.target.value })} />
+            </Field>
+          </div>
+        )}
         <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[150px_1fr]">
-          {shown.map((f) => <div key={f.key} className="contents"><dt className="text-subtle">{f.label}</dt><dd className="whitespace-pre-line break-words">{value(f.key)}{overrides[f.key] !== undefined && <span className="ml-1 text-[11px] text-warning">(edited)</span>}</dd></div>)}
+          {shown.filter((f) => !(noAddress && f.key === 'address')).map((f) => <div key={f.key} className="contents"><dt className="text-subtle">{f.label}</dt><dd className="whitespace-pre-line break-words">{value(f.key)}{overrides[f.key] !== undefined && <span className="ml-1 text-[11px] text-warning">(edited)</span>}</dd></div>)}
           {!shown.length && <p className="text-sm text-subtle">No billing details on the client profile yet.</p>}
         </dl>
+      </>)}
+      {Object.keys(toProfile).length > 0 && can('clients.edit') && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-muted/50 p-2 text-xs">
+          <span className="text-subtle">Changed here: {Object.keys(toProfile).map((k) => BILLING_FIELDS.find((f) => f.key === k)?.label.toLowerCase()).join(', ')}.</span>
+          <Button size="sm" variant="outline" className="ml-auto" loading={savingProfile} onClick={saveToProfile}>Save to client profile</Button>
+        </div>
       )}
       <p className="mt-2 text-[11px] text-subtle">Empty fields are left off the invoice. The details are saved with the invoice when it is issued, so later profile changes do not alter it.</p>
     </div>
