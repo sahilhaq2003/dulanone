@@ -107,3 +107,12 @@ test('saved templates: untouched old default texts are upgraded, custom texts ar
   assert.equal(get('termsLabel').showIf, 'invoice.paymentTerms');
   assert.equal(get('bank').text, 'My bank {{bank.account}}');
 });
+
+test('bank heading shows when any bank detail is set, even without an account number', () => {
+  const l = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctxWith({ 'bank.account': '' }), APPROX_MEASURER);
+  assert.equal(segs(l, 'bankLabel').length, 1);
+  const none = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctxWith({ 'bank.account': '', 'bank.name': '', 'bank.branch': '', 'bank.beneficiary': '', 'bank.swift': '' }), APPROX_MEASURER);
+  assert.equal(segs(none, 'bankLabel').length, 0);
+  const saved = { ...DEFAULT_INVOICE_TEMPLATE, blocks: DEFAULT_INVOICE_TEMPLATE.blocks.map((b) => (b.id === 'bankLabel' ? { ...b, showIf: 'bank.account' } : b)) };
+  assert.equal((upgradeInvoiceTemplate(saved).blocks.find((b) => b.id === 'bankLabel') as { showIf?: string }).showIf, 'bank.*');
+});

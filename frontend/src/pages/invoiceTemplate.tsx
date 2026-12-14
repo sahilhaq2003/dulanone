@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import {
   PAGE, INVOICE_FIELDS, InvoiceTemplate, TemplateBlock, InvoiceRenderContext, ItemsBlock, TotalsBlock, TextBlock,
-  fillTemplateText, isBelowTable, itemsColumns, itemsHeaderHeight, itemsRowMinHeight, totalsRows, totalsRowHeight, ITEMS_CELL_PAD, TEMPLATE_FONTS,
+  fillTemplateText, fieldHasValue, isBelowTable, itemsColumns, itemsHeaderHeight, itemsRowMinHeight, totalsRows, totalsRowHeight, ITEMS_CELL_PAD, TEMPLATE_FONTS,
 } from '@dulan/domain';
 import { api, get, post, put, del } from '@/lib/api';
 import { Button, ErrorState, Skeleton, Select } from '@/components/ui';
@@ -539,7 +539,7 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceQ, setInvo
               </div>
               {t.blocks.map((b) => (
                 <div key={b.id} onPointerDown={(e) => startMove(e, b)} onDoubleClick={(e) => { e.stopPropagation(); if (b.type === 'text' && !b.locked) setEditing(b.id); if (b.type === 'image') pickImage(b.id); }}
-                  style={{ position: 'absolute', left: b.x, top: b.y, width: b.w, height: b.type === 'totals' || (b.type === 'text' && b.autoHeight !== false) ? undefined : b.h, minHeight: b.type === 'totals' || b.type === 'text' ? b.h : undefined, overflow: b.type === 'text' && b.autoHeight === false ? 'hidden' : undefined, cursor: b.locked ? 'default' : editing === b.id ? 'text' : 'move', opacity: b.showIf && !raw && !String(ctx.fields[b.showIf] ?? '').trim() ? 0.3 : undefined, outline: selected !== b.id ? undefined : 'none' }}
+                  style={{ position: 'absolute', left: b.x, top: b.y, width: b.w, height: b.type === 'totals' || (b.type === 'text' && b.autoHeight !== false) ? undefined : b.h, minHeight: b.type === 'totals' || b.type === 'text' ? b.h : undefined, overflow: b.type === 'text' && b.autoHeight === false ? 'hidden' : undefined, cursor: b.locked ? 'default' : editing === b.id ? 'text' : 'move', opacity: b.showIf && !raw && !fieldHasValue(ctx.fields, b.showIf) ? 0.3 : undefined, outline: selected !== b.id ? undefined : 'none' }}
                   className={cn(selected !== b.id && editing !== b.id && 'hover:outline hover:outline-1 hover:outline-[rgba(83,105,220,.55)]')}>
                   {editing === b.id && b.type === 'text' ? (
                     <InlineText b={b} t={t} onChange={(text) => update(b.id, { text }, { key: `${b.id}:text` })} onDone={() => setEditing(null)} />
@@ -734,10 +734,11 @@ function Props({ b, items, updateSel, onUpload, onDelete, onDuplicate, onReorder
         <Row label="Show only if">
           <Select className={inputCls} value={b.showIf ?? ''} onChange={(e) => updateSel({ showIf: e.target.value || undefined })}>
             <option value="">Always shown</option>
+            {[...new Set(INVOICE_FIELDS.map((f) => f.key.split('.')[0]!))].map((g) => <option key={g} value={`${g}.*`}>Any {INVOICE_FIELDS.find((f) => f.key.startsWith(`${g}.`))?.group.toLowerCase()} detail has a value</option>)}
             {INVOICE_FIELDS.map((f) => <option key={f.key} value={f.key}>{f.group}: {f.label} has a value</option>)}
           </Select>
         </Row>
-        {b.showIf && <p className="mb-2 text-[11px] leading-snug text-subtle">Hidden (and takes no room) when the invoice has no {INVOICE_FIELDS.find((f) => f.key === b.showIf)?.label.toLowerCase() ?? b.showIf}. Faded on the page when the preview invoice has none.</p>}
+        {b.showIf && <p className="mb-2 text-[11px] leading-snug text-subtle">Hidden (and takes no room) when the invoice has no {b.showIf.endsWith('.*') ? `${b.showIf.slice(0, -2)} details` : INVOICE_FIELDS.find((f) => f.key === b.showIf)?.label.toLowerCase() ?? b.showIf}. Faded on the page when the preview invoice has none.</p>}
       </>)}
 
       <PanelTitle>Position & size (pt)</PanelTitle>

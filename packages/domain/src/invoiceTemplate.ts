@@ -172,6 +172,15 @@ export function fillTemplateText(text: string, fields: Record<string, string>): 
   }).join('\n');
 }
 
+/**
+ * Whether a "show only if" condition holds: a field key has a value, or
+ * "group.*" means any field of that group has one (e.g. "bank.*": any bank detail).
+ */
+export function fieldHasValue(fields: Record<string, string>, key: string): boolean {
+  if (key.endsWith('.*')) { const prefix = key.slice(0, -1); return Object.entries(fields).some(([k, v]) => k.startsWith(prefix) && !!String(v ?? '').trim()); }
+  return !!String(fields[key] ?? '').trim();
+}
+
 /** A block is "below the table" (moves with it) if it starts under the table's designed bottom edge. */
 export const isBelowTable = (b: TemplateBlock, items: ItemsBlock) => b.type !== 'items' && b.y >= items.y + items.h - 0.5;
 
@@ -193,7 +202,7 @@ export const DEFAULT_INVOICE_TEMPLATE: InvoiceTemplate = {
     { id: 'totals', type: 'totals', name: 'Totals', x: 335, y: 372, w: 220.28, h: 110, fontSize: 9.5, color: '#1c2b42', accent: '#5369dc', highlightBalance: true, labels: { subtotal: 'Subtotal', discount: 'Discount', tax: 'VAT', total: 'Total', paid: 'Paid', balance: 'Balance due' }, showPaid: true },
     { id: 'termsLabel', type: 'text', name: 'Payment terms label', x: 40, y: 500, w: 250, h: 14, text: 'PAYMENT TERMS', fontSize: 8, bold: true, color: '#5369dc', align: 'left', letterSpacing: 1, showIf: 'invoice.paymentTerms' },
     { id: 'terms', type: 'text', name: 'Payment terms', x: 40, y: 516, w: 515, h: 30, text: '{{invoice.paymentTerms}}', fontSize: 9, color: '#1c2b42', align: 'left', showIf: 'invoice.paymentTerms' },
-    { id: 'bankLabel', type: 'text', name: 'Bank details label', x: 40, y: 556, w: 250, h: 14, text: 'BANK DETAILS', fontSize: 8, bold: true, color: '#5369dc', align: 'left', letterSpacing: 1, showIf: 'bank.account' },
+    { id: 'bankLabel', type: 'text', name: 'Bank details label', x: 40, y: 556, w: 250, h: 14, text: 'BANK DETAILS', fontSize: 8, bold: true, color: '#5369dc', align: 'left', letterSpacing: 1, showIf: 'bank.*' },
     { id: 'bank', type: 'text', name: 'Bank details', x: 40, y: 572, w: 300, h: 66, text: 'Beneficiary: {{bank.beneficiary}}\nBank: {{bank.name}}\nBranch: {{bank.branch}}\nAccount: {{bank.account}}\nSWIFT: {{bank.swift}}', fontSize: 9, color: '#1c2b42', align: 'left' },
     { id: 'footerLine', type: 'line', name: 'Footer line', x: 40, y: 790, w: 515.28, h: 1, color: '#e4e9f1', thickness: 0.75, pinned: true },
     { id: 'footer', type: 'text', name: 'Footer', x: 40, y: 798, w: 515.28, h: 14, text: '{{invoice.footer}}', fontSize: 8, color: '#5b6678', align: 'center', pinned: true },
@@ -364,7 +373,7 @@ export function layoutInvoice(t: InvoiceTemplate, ctx: InvoiceRenderContext, m: 
   const atPageTop = (page: number, y: number) => page > 0 && y <= pageTop + EPS;
   const later = (a: { page: number; y: number }, b: { page: number; y: number }) => a.page > b.page || (a.page === b.page && a.y > b.y + EPS);
 
-  const hidden = (b: TemplateBlock) => !!b.showIf && !String(ctx.fields[b.showIf] ?? '').trim();
+  const hidden = (b: TemplateBlock) => !!b.showIf && !fieldHasValue(ctx.fields, b.showIf);
   /** a is above c and pushes it: same side of the items table, or a is the table and c is below it. */
   const pushes = (a: TemplateBlock, c: TemplateBlock) => (a === items ? below(c) : c !== items && below(a) === below(c) && a.y + a.h <= c.y + 0.5) || (c === items && !below(a) && a.y + a.h <= items.y + 0.5);
   const flowing = t.blocks.filter((b) => !isFixed(b)).sort((a, b) => a.y - b.y || a.x - b.x);
@@ -469,7 +478,7 @@ const LEGACY_TEXT_UPGRADES: Record<string, string> = {
   '{{client.name}}\n{{client.address}}\nTIN {{client.tin}}': DEFAULT_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'billTo')!.type === 'text' ? (DEFAULT_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'billTo') as TextBlock).text : '',
   '{{company.tagline}}\n{{company.address}}\n{{company.phone}}  {{company.email}}\n{{company.website}}\nTIN {{company.tin}}\nVAT {{company.vat}}': (DEFAULT_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'companyInfo') as TextBlock).text,
 };
-const LEGACY_SHOW_IF: Record<string, string> = { 'PAYMENT TERMS': 'invoice.paymentTerms', '{{invoice.paymentTerms}}': 'invoice.paymentTerms', 'BANK DETAILS': 'bank.account', '{{invoice.notes}}': 'invoice.notes' };
+const LEGACY_SHOW_IF: Record<string, string> = { 'PAYMENT TERMS': 'invoice.paymentTerms', '{{invoice.paymentTerms}}': 'invoice.paymentTerms', 'BANK DETAILS': 'bank.*', '{{invoice.notes}}': 'invoice.notes' };
 
 /** Brings a saved template up to date without touching anything the admin changed. */
 export function upgradeInvoiceTemplate(t: InvoiceTemplate): InvoiceTemplate {
@@ -478,7 +487,8 @@ export function upgradeInvoiceTemplate(t: InvoiceTemplate): InvoiceTemplate {
     blocks: t.blocks.map((b) => {
       if (b.type !== 'text') return b;
       const text = LEGACY_TEXT_UPGRADES[b.text] ?? b.text;
-      const showIf = b.showIf ?? LEGACY_SHOW_IF[b.text.trim()];
+      // The bank heading once depended on the account number alone and vanished when only other bank lines were set.
+      const showIf = b.showIf === 'bank.account' && b.text.trim().toUpperCase() === 'BANK DETAILS' ? 'bank.*' : b.showIf ?? LEGACY_SHOW_IF[b.text.trim()];
       return text === b.text && showIf === b.showIf ? b : { ...b, text, ...(showIf ? { showIf } : {}) };
     }),
   };
