@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ChevronLeft, Folder, FolderPlus, MessageSquare, Plus, Smile, Trash2, UserPlus, Users, X } from 'lucide-react';
-import { get, post, patch, del, download, newRequestKey } from '@/lib/api';
+import { Ban, ChevronLeft, Copy, Download, EyeOff, FileText, Folder, FolderPlus, Image as ImageIcon, MessageSquare, MoreVertical, Paperclip, Pencil, Plus, Smile, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { api, get, post, patch, del, download, newRequestKey } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { Button, Card, Confirm, DataTable, EmptyState, Field, Input, Modal, PageHeader, Select, Skeleton } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
@@ -119,19 +119,12 @@ export function ChatWorkspace({ threadId, onSelect, compact }: { threadId: numbe
   const tid = threadId ?? (compact ? null : threads.data?.data[0]?.id ?? null);
   const current = threads.data?.data.find((t) => t.id === tid);
   const msgs = useQuery({ queryKey: ['chat', 'messages', tid], queryFn: () => get<{ data: any[] }>(`/chat/threads/${tid}/messages`), enabled: !!tid, refetchInterval: 15_000 });
-  const [text, setText] = useState('');
   const [newOpen, setNewOpen] = useState(false);
   const [nt, setNt] = useState({ kind: 'direct', title: '', member: null as number | null, departmentId: null as number | null, projectId: null as number | null });
   const [search, setSearch] = useState('');
   const results = useQuery({ queryKey: ['chat', 'search', search], queryFn: () => get<{ data: any[] }>('/chat/search', { q: search }), enabled: search.length >= 2 });
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); if (tid) post(`/chat/threads/${tid}/read`).then(() => qc.invalidateQueries({ queryKey: ['chat', 'threads'] })).catch(() => undefined); }, [msgs.data, tid, qc]);
-  async function send() {
-    if (!text.trim() || !tid) return;
-    const body = text;
-    setText('');
-    try { await post(`/chat/threads/${tid}/messages`, { body, requestKey: newRequestKey() }); qc.invalidateQueries({ queryKey: ['chat'] }); } catch (e) { toast.error((e as Error).message); setText(body); }
-  }
   // In compact mode (and on phones) only one column shows at a time.
   const showList = compact ? !threadId : true;
   const showThread = compact ? !!threadId : true;
@@ -160,10 +153,10 @@ export function ChatWorkspace({ threadId, onSelect, compact }: { threadId: numbe
           )}
           {!tid ? <EmptyState icon={<MessageSquare className="h-8 w-8" />} title="Start a conversation" body="Choose a conversation or press “New”." /> : (<>
             <div className="flex-1 space-y-3 overflow-y-auto p-3 md:p-4" aria-live="polite">
-              {msgs.data?.data.map((m) => <div key={m.id} className={`flex ${m.userId === me?.id ? 'justify-end' : ''}`}><div className={`max-w-[85%] break-words rounded-lg px-3 py-2 text-sm ${m.userId === me?.id ? 'bg-primary text-primary-fg' : 'bg-muted'}`}><p className="text-xs opacity-75">{m.user.name} · {fmtDateTime(m.createdAt)}{m.editedAt ? ' · edited' : ''}</p><p className="whitespace-pre-line">{m.deletedAt ? <em>Message deleted</em> : m.body}</p>{m.reactions.length > 0 && <p className="mt-1 text-xs">{[...new Set(m.reactions.map((r: any) => r.emoji))].map((e) => `${e} ${m.reactions.filter((r: any) => r.emoji === e).length}`).join('  ')}</p>}<button aria-label="React" className="mt-0.5 opacity-60 hover:opacity-100" onClick={() => post(`/chat/messages/${m.id}/reactions`, { emoji: '👍' }).then(() => msgs.refetch())}><Smile className="h-3 w-3" /></button></div></div>)}
+              {msgs.data?.data.map((m) => <ChatMessageItem key={m.id} m={m} mine={m.userId === me?.id} onChanged={() => qc.invalidateQueries({ queryKey: ['chat'] })} />)}
               <div ref={end} />
             </div>
-            <form className="flex gap-2 border-t border-border p-2 md:p-3" onSubmit={(e) => { e.preventDefault(); void send(); }}><Input value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a message…" aria-label="Message" /><Button type="submit" disabled={!text.trim()}>Send</Button></form>
+            <ChatComposer threadId={tid} onSent={() => qc.invalidateQueries({ queryKey: ['chat'] })} />
           </>)}
         </section>
       )}
@@ -177,6 +170,124 @@ export function ChatWorkspace({ threadId, onSelect, compact }: { threadId: numbe
         </div>
       </Modal>
     </div>
+  );
+}
+
+/* ------------------------------------------------------------------ chat messages */
+
+type ChatFile = { id: number; filename: string; mime: string; sizeBytes: number };
+const fileSize = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+/** An image attachment, loaded with the user's session (files are never public). */
+function ChatImage({ file }: { file: ChatFile }) {
+  const img = useQuery({ queryKey: ['media', file.id], staleTime: 600_000, queryFn: async () => URL.createObjectURL(await (await api<Response>(`/files/${file.id}/download`, { query: { inline: 1 }, raw: true })).blob()) });
+  return (
+    <button type="button" onClick={() => img.data && window.open(img.data, '_blank', 'noopener')} className="block overflow-hidden rounded-md border border-black/10 bg-black/5" title={file.filename}>
+      {img.data ? <img src={img.data} alt={file.filename} className="max-h-56 max-w-full object-contain" /> : <div className="h-32 w-48 animate-pulse" />}
+    </button>
+  );
+}
+
+function ChatAttachments({ files, mine }: { files: ChatFile[]; mine: boolean }) {
+  if (!files.length) return null;
+  return (
+    <div className="mt-1.5 space-y-1.5">
+      {files.map((f) => f.mime.startsWith('image/') ? <ChatImage key={f.id} file={f} /> : (
+        <button key={f.id} type="button" onClick={() => download(`/files/${f.id}/download`).catch((e) => toast.error((e as Error).message))}
+          className={cn('flex w-full max-w-xs items-center gap-2 rounded-md border px-2 py-1.5 text-left text-xs', mine ? 'border-white/30 hover:bg-white/10' : 'border-border bg-surface hover:bg-muted')}>
+          <FileText className="h-4 w-4 shrink-0" /><span className="min-w-0 flex-1"><span className="block truncate font-medium">{f.filename}</span><span className="opacity-70">{fileSize(f.sizeBytes)}</span></span><Download className="h-3.5 w-3.5 shrink-0 opacity-70" />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ChatMessageItem({ m, mine, onChanged }: { m: any; mine: boolean; onChanged: () => void }) {
+  const [menu, setMenu] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(m.body as string);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const deleted = !!m.deletedAt;
+  const act = async (fn: () => Promise<unknown>, ok: string) => { setMenu(false); try { await fn(); toast.success(ok); onChanged(); } catch (e) { toast.error((e as Error).message); } };
+  const saveEdit = () => act(async () => { await patch(`/chat/messages/${m.id}`, { body: draft }); setEditing(false); }, 'Message edited');
+  return (
+    <div className={cn('group flex items-start gap-1', mine && 'flex-row-reverse')}>
+      <div className={cn('max-w-[85%] break-words rounded-lg px-3 py-2 text-sm', deleted ? 'border border-dashed border-border bg-transparent text-subtle' : mine ? 'bg-primary text-primary-fg' : 'bg-muted')}>
+        <p className="text-xs opacity-75">{m.user.name} · {fmtDateTime(m.createdAt)}{m.editedAt && !deleted ? ' · edited' : ''}</p>
+        {deleted ? <p className="flex items-center gap-1 italic"><Ban className="h-3.5 w-3.5" />{mine ? 'You deleted this message' : 'This message was deleted'}</p> : editing ? (
+          <div className="mt-1 space-y-1.5">
+            <textarea autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} rows={Math.min(6, Math.max(2, draft.split('\n').length))} className="w-full min-w-[220px] rounded border border-border bg-surface p-1.5 text-sm text-fg outline-none focus:border-primary"
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void saveEdit(); } if (e.key === 'Escape') { setEditing(false); setDraft(m.body); } }} />
+            <div className="flex justify-end gap-1"><Button size="sm" variant="ghost" className={mine ? 'text-primary-fg hover:bg-white/10' : ''} onClick={() => { setEditing(false); setDraft(m.body); }}>Cancel</Button><Button size="sm" variant="outline" className="bg-surface text-fg" onClick={() => void saveEdit()}>Save</Button></div>
+          </div>
+        ) : <>{m.body && <p className="whitespace-pre-line">{m.body}</p>}<ChatAttachments files={m.files ?? []} mine={mine} /></>}
+        {!deleted && m.reactions?.length > 0 && <p className="mt-1 text-xs">{[...new Set(m.reactions.map((r: any) => r.emoji))].map((e) => `${e} ${m.reactions.filter((r: any) => r.emoji === e).length}`).join('  ')}</p>}
+      </div>
+      <div className="relative shrink-0 self-center">
+        <div className={cn('flex items-center gap-0.5 transition-opacity', menu ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100')}>
+          {!deleted && <button type="button" aria-label="React with thumbs up" className="rounded p-1 text-subtle hover:bg-muted hover:text-fg" onClick={() => post(`/chat/messages/${m.id}/reactions`, { emoji: '👍' }).then(onChanged)}><Smile className="h-3.5 w-3.5" /></button>}
+          <button type="button" aria-label="Message options" aria-expanded={menu} className="rounded p-1 text-subtle hover:bg-muted hover:text-fg" onClick={() => setMenu((v) => !v)}><MoreVertical className="h-3.5 w-3.5" /></button>
+        </div>
+        {menu && (<>
+          <div className="fixed inset-0 z-10" onClick={() => setMenu(false)} />
+          <div role="menu" className={cn('absolute z-20 mt-1 w-48 overflow-hidden rounded-md border border-border bg-surface py-1 text-sm shadow-lg', mine ? 'right-0' : 'left-0')}>
+            {mine && !deleted && m.body !== undefined && <button role="menuitem" className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-muted" onClick={() => { setMenu(false); setDraft(m.body); setEditing(true); }}><Pencil className="h-3.5 w-3.5" />Edit</button>}
+            {!deleted && m.body && <button role="menuitem" className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-muted" onClick={() => { setMenu(false); void navigator.clipboard?.writeText(m.body).then(() => toast.success('Copied')); }}><Copy className="h-3.5 w-3.5" />Copy text</button>}
+            <button role="menuitem" className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-muted" onClick={() => act(() => post(`/chat/messages/${m.id}/hide`), 'Deleted for you')}><EyeOff className="h-3.5 w-3.5" />Delete for me</button>
+            {mine && !deleted && <button role="menuitem" className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-danger hover:bg-muted" onClick={() => { setMenu(false); setConfirmAll(true); }}><Trash2 className="h-3.5 w-3.5" />Delete for everyone</button>}
+          </div>
+        </>)}
+      </div>
+      <Confirm open={confirmAll} onOpenChange={setConfirmAll} danger title="Delete for everyone?" body="Everyone in this conversation will see “This message was deleted”. Attached files are removed too." confirmLabel="Delete for everyone" onConfirm={() => act(() => patch(`/chat/messages/${m.id}`, { delete: true }), 'Deleted for everyone')} />
+    </div>
+  );
+}
+
+/** Message box with attachments (documents and images, up to 10). */
+function ChatComposer({ threadId, onSent }: { threadId: number; onSent: () => void }) {
+  const [text, setText] = useState('');
+  const [files, setFiles] = useState<ChatFile[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { setText(''); setFiles([]); }, [threadId]);
+  async function addFiles(list: FileList | File[]) {
+    const arr = Array.from(list);
+    if (!arr.length) return;
+    if (files.length + arr.length > 10) { toast.error('Attach up to 10 files per message.'); return; }
+    const fd = new FormData();
+    for (const f of arr) fd.append('files', f);
+    setUploading(true);
+    try { const r = await post<{ data: ChatFile[] }>(`/chat/threads/${threadId}/attachments`, fd); setFiles((cur) => [...cur, ...r.data]); }
+    catch (e) { toast.error((e as Error).message); } finally { setUploading(false); }
+  }
+  async function send() {
+    if ((!text.trim() && !files.length) || sending || uploading) return;
+    const body = text, sentFiles = files;
+    setSending(true); setText(''); setFiles([]);
+    try { await post(`/chat/threads/${threadId}/messages`, { body, fileIds: sentFiles.map((f) => f.id), requestKey: newRequestKey() }); onSent(); }
+    catch (e) { toast.error((e as Error).message); setText(body); setFiles(sentFiles); } finally { setSending(false); }
+  }
+  return (
+    <form className="border-t border-border p-2 md:p-3" onSubmit={(e) => { e.preventDefault(); void send(); }}
+      onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void addFiles(e.dataTransfer.files); }}>
+      {(files.length > 0 || uploading) && (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {files.map((f) => <span key={f.id} className="flex max-w-[220px] items-center gap-1 rounded-md border border-border bg-muted px-2 py-1 text-xs">{f.mime.startsWith('image/') ? <ImageIcon className="h-3.5 w-3.5 shrink-0" /> : <FileText className="h-3.5 w-3.5 shrink-0" />}<span className="truncate">{f.filename}</span><button type="button" aria-label={`Remove ${f.filename}`} onClick={() => setFiles(files.filter((x) => x.id !== f.id))} className="rounded hover:text-danger"><X className="h-3 w-3" /></button></span>)}
+          {uploading && <span className="animate-pulse rounded-md border border-dashed border-border px-2 py-1 text-xs text-subtle">Uploading…</span>}
+        </div>
+      )}
+      <div className="flex items-end gap-2">
+        <input ref={input} type="file" multiple className="hidden" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.mp4,.webm,.mp3,.m4a,.wav,.ogg" onChange={(e) => { const l = e.target.files; if (l) void addFiles(l); e.target.value = ''; }} />
+        <Button type="button" variant="ghost" size="icon" aria-label="Attach documents or images" title="Attach documents or images" disabled={uploading} onClick={() => input.current?.click()}><Paperclip className="h-4 w-4" /></Button>
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={1} placeholder="Write a message…" aria-label="Message"
+          onPaste={(e) => { const imgs = Array.from(e.clipboardData.files); if (imgs.length) { e.preventDefault(); void addFiles(imgs); } }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }}
+          className="max-h-32 min-h-[38px] flex-1 resize-none rounded-md border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary" />
+        <Button type="submit" disabled={(!text.trim() && !files.length) || uploading} loading={sending}>Send</Button>
+      </div>
+      <p className="mt-1 hidden text-[11px] text-subtle md:block">Enter to send · Shift+Enter for a new line · drop or paste files to attach</p>
+    </form>
   );
 }
 

@@ -1,10 +1,13 @@
 /** Notifications (in-app + preferences) and internal chat (REST + Socket.IO push). */
 import { Router } from 'express';
+import multer from 'multer';
 import { z } from 'zod';
+import { env } from '../../config/env.js';
 import { prisma, route, intParam, notFound, forbidden, badRequest } from '../../lib/core.js';
 import { emitToUser, notify } from '../../lib/services.js';
 import { requestKey as newKey } from '../../lib/security.js';
 import { currentUser, can, staffOnly } from '../../middleware/auth.js';
+import { saveFile } from '../files/router.js';
 
 export const commsRouter = Router();
 
@@ -47,6 +50,19 @@ async function membership(threadId: number, userId: number) {
   if (!m) throw forbidden('You are not a member of this conversation.');
   return m;
 }
+/** Not "deleted for me" by this user. */
+const visibleTo = (userId: number) => ({ hiddenFor: { none: { userId } } });
+const FILE_FIELDS = { id: true, filename: true, mime: true, sizeBytes: true } as const;
+/** Attachments of these messages (deleted files left out). */
+async function attachments(ids: number[]) {
+  if (!ids.length) return new Map<number, { id: number; filename: string; mime: string; sizeBytes: number }[]>();
+  const files = await prisma.fileObject.findMany({ where: { entityType: 'chat_message', entityId: { in: ids }, deletedAt: null }, select: { ...FILE_FIELDS, entityId: true }, orderBy: { id: 'asc' } });
+  const map = new Map<number, { id: number; filename: string; mime: string; sizeBytes: number }[]>();
+  for (const { entityId, ...f } of files) map.set(entityId!, [...(map.get(entityId!) ?? []), f]);
+  return map;
+}
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: env.MAX_UPLOAD_MB * 1024 * 1024, files: 10 } });
+
 async function broadcast(threadId: number, event: string, payload: unknown) {
   const members = await prisma.chatMember.findMany({ where: { threadId }, select: { userId: true } });
   for (const m of members) emitToUser(m.userId, event, payload);
@@ -56,14 +72,16 @@ chat.get('/threads', route(async (req, res) => {
   const u = currentUser(req);
   const threads = await prisma.chatThread.findMany({
     where: { members: { some: { userId: u.id } } },
-    include: { members: { include: { user: { select: { id: true, name: true } } } }, messages: { orderBy: { id: 'desc' }, take: 1, select: { id: true, body: true, createdAt: true, userId: true, deletedAt: true } }, project: { select: { name: true } }, department: { select: { name: true } }, client: { select: { name: true } } },
+    include: { members: { include: { user: { select: { id: true, name: true } } } }, messages: { where: visibleTo(u.id), orderBy: { id: 'desc' }, take: 1, select: { id: true, body: true, createdAt: true, userId: true, deletedAt: true, fileIds: true } }, project: { select: { name: true } }, department: { select: { name: true } }, client: { select: { name: true } } },
     orderBy: { updatedAt: 'desc' },
   });
   const out = await Promise.all(threads.map(async (t) => {
     const me = t.members.find((m) => m.userId === u.id)!;
-    const unread = await prisma.chatMessage.count({ where: { threadId: t.id, id: { gt: me.lastReadId }, userId: { not: u.id }, deletedAt: null } });
+    const unread = await prisma.chatMessage.count({ where: { threadId: t.id, id: { gt: me.lastReadId }, userId: { not: u.id }, deletedAt: null, ...visibleTo(u.id) } });
     const title = t.kind === 'direct' ? t.members.find((m) => m.userId !== u.id)?.user.name ?? 'Direct message' : t.title || t.project?.name || t.department?.name || t.client?.name || 'Conversation';
-    return { id: t.id, kind: t.kind, title, members: t.members.map((m) => m.user), last: t.messages[0] ?? null, unread };
+    const lastMsg = t.messages[0];
+    const last = lastMsg ? { ...lastMsg, body: lastMsg.deletedAt ? 'Message deleted' : lastMsg.body || (Array.isArray(lastMsg.fileIds) && lastMsg.fileIds.length ? '📎 Attachment' : '') } : null;
+    return { id: t.id, kind: t.kind, title, members: t.members.map((m) => m.user), last, unread };
   }));
   res.json({ data: out });
 }));
@@ -93,33 +111,73 @@ chat.get('/threads/:id/messages', route(async (req, res) => {
   const threadId = intParam(req.params.id);
   await membership(threadId, u.id);
   const before = req.query.before ? intParam(req.query.before, 'before') : undefined;
-  const rows = await prisma.chatMessage.findMany({ where: { threadId, id: before ? { lt: before } : undefined }, include: { user: { select: { id: true, name: true } }, reactions: true }, orderBy: { id: 'desc' }, take: 50 });
-  res.json({ data: rows.reverse().map((m) => (m.deletedAt ? { ...m, body: '' } : m)) });
+  const rows = await prisma.chatMessage.findMany({ where: { threadId, id: before ? { lt: before } : undefined, ...visibleTo(u.id) }, include: { user: { select: { id: true, name: true } }, reactions: true }, orderBy: { id: 'desc' }, take: 50 });
+  const files = await attachments(rows.filter((m) => !m.deletedAt).map((m) => m.id));
+  res.json({ data: rows.reverse().map((m) => (m.deletedAt ? { ...m, body: '', reactions: [], files: [] } : { ...m, files: files.get(m.id) ?? [] })) });
+}));
+
+/** Upload attachments (documents, images) for a message being written; they are linked when the message is sent. */
+chat.post('/threads/:id/attachments', upload.array('files', 10), route(async (req, res) => {
+  const u = currentUser(req);
+  const threadId = intParam(req.params.id);
+  await membership(threadId, u.id);
+  const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+  if (!files.length) throw badRequest('Choose at least one file.');
+  const saved = [];
+  for (const f of files) saved.push(await saveFile(u, f, 'chat_message', null));
+  res.status(201).json({ data: saved.map((f) => ({ id: f.id, filename: f.filename, mime: f.mime, sizeBytes: f.sizeBytes })) });
 }));
 
 chat.post('/threads/:id/messages', route(async (req, res) => {
   const u = currentUser(req);
   const threadId = intParam(req.params.id);
   await membership(threadId, u.id);
-  const b = z.object({ body: z.string().trim().min(1).max(8000), replyToId: z.number().int().positive().optional(), taskId: z.number().int().positive().optional(), mentions: z.array(z.number().int().positive()).max(20).default([]), fileIds: z.array(z.number().int().positive()).max(10).default([]), requestKey: z.string().regex(/^[a-zA-Z0-9-]{16,64}$/).default(() => newKey()) }).parse(req.body);
+  const b = z.object({ body: z.string().trim().max(8000).default(''), replyToId: z.number().int().positive().optional(), taskId: z.number().int().positive().optional(), mentions: z.array(z.number().int().positive()).max(20).default([]), fileIds: z.array(z.number().int().positive()).max(10).default([]), requestKey: z.string().regex(/^[a-zA-Z0-9-]{16,64}$/).default(() => newKey()) }).parse(req.body);
   const existing = await prisma.chatMessage.findUnique({ where: { requestKey: b.requestKey } });
   if (existing) return res.json({ data: existing });
-  const m = await prisma.chatMessage.create({ data: { threadId, userId: u.id, body: b.body, replyToId: b.replyToId, taskId: b.taskId, mentions: b.mentions, fileIds: b.fileIds, requestKey: b.requestKey }, include: { user: { select: { id: true, name: true } }, reactions: true } });
+  // Only the sender's own, not yet sent uploads can be attached.
+  const own = b.fileIds.length ? await prisma.fileObject.findMany({ where: { id: { in: b.fileIds }, entityType: 'chat_message', entityId: null, uploadedById: u.id, deletedAt: null }, select: FILE_FIELDS }) : [];
+  if (!b.body && !own.length) throw badRequest('Write a message or attach a file.');
+  const created = await prisma.chatMessage.create({ data: { threadId, userId: u.id, body: b.body, replyToId: b.replyToId, taskId: b.taskId, mentions: b.mentions, fileIds: own.map((f) => f.id), requestKey: b.requestKey }, include: { user: { select: { id: true, name: true } }, reactions: true } });
+  if (own.length) await prisma.fileObject.updateMany({ where: { id: { in: own.map((f) => f.id) } }, data: { entityId: created.id } });
+  const m = { ...created, files: own };
   await prisma.chatThread.update({ where: { id: threadId }, data: { updatedAt: new Date() } });
   await prisma.chatMember.update({ where: { threadId_userId: { threadId, userId: u.id } }, data: { lastReadId: m.id } });
   await broadcast(threadId, 'chat:message', m);
-  if (b.mentions.length) await notify({ userIds: b.mentions.filter((x) => x !== u.id), type: 'mention', title: `${u.name} mentioned you`, body: b.body.slice(0, 200), entityType: 'chat_thread', entityId: threadId, link: `/chat/${threadId}` });
+  if (b.mentions.length) await notify({ userIds: b.mentions.filter((x) => x !== u.id), type: 'mention', title: `${u.name} mentioned you`, body: (b.body || 'Sent an attachment').slice(0, 200), entityType: 'chat_thread', entityId: threadId, link: `/chat/${threadId}` });
   res.status(201).json({ data: m });
 }));
 
+/** Edit (sender only) or delete for everyone (sender only; the message shows as "deleted" and its files are removed). */
 chat.patch('/messages/:id', route(async (req, res) => {
   const u = currentUser(req);
   const m = await prisma.chatMessage.findUnique({ where: { id: intParam(req.params.id) } });
-  if (!m || m.userId !== u.id || m.deletedAt) throw notFound();
-  const { body, delete: del } = z.object({ body: z.string().trim().min(1).max(8000).optional(), delete: z.boolean().optional() }).parse(req.body);
+  if (!m) throw notFound();
+  await membership(m.threadId, u.id);
+  if (m.userId !== u.id) throw forbidden('You can only edit or delete your own messages for everyone. Use "Delete for me" instead.');
+  if (m.deletedAt) throw badRequest('This message was already deleted.');
+  const { body, delete: del } = z.object({ body: z.string().trim().max(8000).optional(), delete: z.boolean().optional() }).parse(req.body);
+  if (!del) {
+    if (body === undefined) throw badRequest('Nothing to change.');
+    const hasFiles = await prisma.fileObject.count({ where: { entityType: 'chat_message', entityId: m.id, deletedAt: null } });
+    if (!body && !hasFiles) throw badRequest('A message cannot be empty. Delete it instead.');
+  }
   const updated = await prisma.chatMessage.update({ where: { id: m.id }, data: del ? { deletedAt: new Date(), body: '' } : { body, editedAt: new Date() } });
-  await broadcast(m.threadId, 'chat:update', updated);
+  if (del) {
+    await prisma.fileObject.updateMany({ where: { entityType: 'chat_message', entityId: m.id, deletedAt: null }, data: { deletedAt: new Date() } });
+    await prisma.chatReaction.deleteMany({ where: { messageId: m.id } });
+  }
+  await broadcast(m.threadId, 'chat:update', del ? { ...updated, files: [] } : updated);
   res.json({ data: updated });
+}));
+/** Delete for me: hides the message only for this user. */
+chat.post('/messages/:id/hide', route(async (req, res) => {
+  const u = currentUser(req);
+  const m = await prisma.chatMessage.findUnique({ where: { id: intParam(req.params.id) } });
+  if (!m) throw notFound();
+  await membership(m.threadId, u.id);
+  await prisma.chatMessageHidden.upsert({ where: { messageId_userId: { messageId: m.id, userId: u.id } }, create: { messageId: m.id, userId: u.id }, update: {} });
+  res.json({ ok: true });
 }));
 
 chat.post('/messages/:id/reactions', route(async (req, res) => {
@@ -147,6 +205,6 @@ chat.post('/threads/:id/read', route(async (req, res) => {
 chat.get('/search', route(async (req, res) => {
   const u = currentUser(req);
   const q = z.string().trim().min(2).max(80).parse(req.query.q);
-  const rows = await prisma.chatMessage.findMany({ where: { deletedAt: null, body: { contains: q }, thread: { members: { some: { userId: u.id } } } }, include: { user: { select: { name: true } } }, orderBy: { id: 'desc' }, take: 50 });
+  const rows = await prisma.chatMessage.findMany({ where: { deletedAt: null, body: { contains: q }, ...visibleTo(u.id), thread: { members: { some: { userId: u.id } } } }, include: { user: { select: { name: true } } }, orderBy: { id: 'desc' }, take: 50 });
   res.json({ data: rows });
 }));

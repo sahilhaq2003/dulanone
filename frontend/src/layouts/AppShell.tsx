@@ -49,6 +49,8 @@ export function AppShell() {
     const wire = () => {
       socket.on('notification', (n: { title: string; body: string; type?: string }) => { qc.invalidateQueries({ queryKey: ['notifications'] }); if (n.type === 'attendance.auto_clock_out') { qc.invalidateQueries({ queryKey: ['attendance-today'] }); qc.invalidateQueries({ queryKey: ['me-dashboard'] }); } toast(n.title, { description: n.body }); });
       socket.on('chat:message', () => qc.invalidateQueries({ queryKey: ['chat'] }));
+      socket.on('chat:update', () => qc.invalidateQueries({ queryKey: ['chat'] }));
+      socket.on('chat:reaction', () => qc.invalidateQueries({ queryKey: ['chat', 'messages'] }));
       // An administrator changed this user's role or its permissions: reload them without a sign-out.
       socket.on('permissions:changed', () => { void reloadMe().then(() => qc.invalidateQueries()); toast.success('Your access has been updated'); });
     };

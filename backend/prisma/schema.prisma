@@ -2774,9 +2774,22 @@ model ChatMessage {
   replyTo    ChatMessage?   @relation("ChatReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies    ChatMessage[]  @relation("ChatReplies")
   reactions  ChatReaction[]
+  hiddenFor  ChatMessageHidden[]
 
   @@index([threadId, id])
   @@map("chat_messages")
+}
+
+/** "Delete for me": the message stays for everyone else. */
+model ChatMessageHidden {
+  messageId Int
+  userId    Int
+  createdAt DateTime    @default(now())
+  message   ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@index([userId])
+  @@map("chat_message_hidden")
 }
 
 model ChatReaction {
