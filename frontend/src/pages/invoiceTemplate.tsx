@@ -10,7 +10,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowUp, Bold, Braces, Copy, Download, Eye, Grid3x3, Image as ImageIcon, Italic, Lock, Magnet, Minus,
-  Redo2, RotateCcw, Save, Square, Table2, Trash2, Type, Undo2, Unlock, Upload, Calculator, ZoomIn, ZoomOut, Maximize2, Pin, Layers, MousePointer2,
+  Redo2, RotateCcw, Save, Square, Table2, Trash2, Type, Undo2, Unlock, Upload, Calculator, ZoomIn, ZoomOut, Maximize2, Pin, Layers, MousePointer2, FileText,
 } from 'lucide-react';
 import {
   PAGE, INVOICE_FIELDS, InvoiceTemplate, TemplateBlock, InvoiceRenderContext, ItemsBlock, TotalsBlock, TextBlock,
@@ -177,17 +177,21 @@ const HANDLE_CURSOR: Record<string, string> = { nw: 'nwse-resize', se: 'nwse-res
 export function InvoiceTemplateEditor() {
   const qc = useQueryClient();
   const tq = useQuery({ queryKey: ['invoice-template'], queryFn: () => get<{ data: InvoiceTemplate; isDefault: boolean; default: InvoiceTemplate }>('/admin/invoice-template') });
-  const invoices = useQuery({ queryKey: ['invoice-template', 'invoices'], queryFn: () => get<{ data: { id: number; number: string; client: string; items: number }[] }>('/admin/invoice-template/invoices') });
+  const [invoiceQ, setInvoiceQ] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
+  useEffect(() => { const h = setTimeout(() => setDebouncedQ(invoiceQ.trim()), 300); return () => clearTimeout(h); }, [invoiceQ]);
+  const invoices = useQuery({ queryKey: ['invoice-template', 'invoices', debouncedQ], queryFn: () => get<{ data: { id: number; number: string; client: string; items: number }[] }>('/admin/invoice-template/invoices', { q: debouncedQ || undefined }), placeholderData: (prev) => prev });
   const [invoiceId, setInvoiceId] = useState<number | null>(null);
   const cq = useQuery({ queryKey: ['invoice-template', 'context', invoiceId], queryFn: () => get<{ data: InvoiceRenderContext }>('/admin/invoice-template/context', { invoiceId: invoiceId ?? undefined }) });
 
   if (tq.isError) return <ErrorState error={tq.error} retry={() => tq.refetch()} />;
   if (!tq.data || !cq.data) return <div className="grid gap-3 lg:grid-cols-[230px_1fr_290px]"><Skeleton className="h-[640px]" /><Skeleton className="h-[640px]" /><Skeleton className="h-[640px]" /></div>;
-  return <Editor initial={tq.data.data} isDefault={tq.data.isDefault} defaults={tq.data.default} ctx={cq.data.data} invoices={invoices.data?.data ?? []} invoiceId={invoiceId} setInvoiceId={setInvoiceId} onSaved={() => qc.invalidateQueries({ queryKey: ['invoice-template'] })} />;
+  return <Editor initial={tq.data.data} isDefault={tq.data.isDefault} defaults={tq.data.default} ctx={cq.data.data} invoices={invoices.data?.data ?? []} invoiceQ={invoiceQ} setInvoiceQ={setInvoiceQ} invoiceId={invoiceId} setInvoiceId={setInvoiceId} onSaved={() => qc.invalidateQueries({ queryKey: ['invoice-template'] })} />;
 }
 
-function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceId, setInvoiceId, onSaved }: {
+function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceQ, setInvoiceQ, invoiceId, setInvoiceId, onSaved }: {
   initial: InvoiceTemplate; isDefault: boolean; defaults: InvoiceTemplate; ctx: InvoiceRenderContext; invoices: { id: number; number: string; client: string; items: number }[];
+  invoiceQ: string; setInvoiceQ: (q: string) => void;
   invoiceId: number | null; setInvoiceId: (id: number | null) => void; onSaved: () => void;
 }) {
   const hist = useHistory(initial);
@@ -202,6 +206,10 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceId, setInv
   const [showGrid, setShowGrid] = useState(false);
   const [snap, setSnap] = useState(true);
   const [raw, setRaw] = useState(false);
+  const [pdfMode, setPdfMode] = useState(false);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [guides, setGuides] = useState<Guide[]>([]);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -223,6 +231,24 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceId, setInv
     ro.observe(el);
     return () => ro.disconnect();
   }, [autoFit]);
+
+  // ---- live PDF preview: the API renders the unsaved template with the chosen invoice (exactly what clients receive)
+  useEffect(() => {
+    if (!pdfMode) return;
+    let cancelled = false;
+    let url: string | null = null;
+    const h = setTimeout(async () => {
+      setPdfBusy(true);
+      try {
+        const res = await api<Response>('/admin/invoice-template/preview', { method: 'POST', body: { template: t, invoiceId }, raw: true });
+        url = URL.createObjectURL(await res.blob());
+        if (!cancelled) { setPdfUrl((old) => { if (old) URL.revokeObjectURL(old); return url; }); setPdfError(null); }
+      } catch (e) { if (!cancelled) setPdfError((e as Error).message); }
+      finally { if (!cancelled) setPdfBusy(false); }
+    }, 600);
+    return () => { cancelled = true; clearTimeout(h); };
+  }, [pdfMode, t, invoiceId]);
+  useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
 
   // ---- warn before leaving with unsaved changes
   useEffect(() => {
@@ -435,10 +461,13 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceId, setInv
         <ToolBtn onClick={() => setShowGrid((v) => !v)} active={showGrid} title="Show grid"><Grid3x3 className="h-4 w-4" /></ToolBtn>
         <ToolBtn onClick={() => setSnap((v) => !v)} active={snap} title="Snap to guides (hold Alt to move freely)"><Magnet className="h-4 w-4" /></ToolBtn>
         <ToolBtn onClick={() => setRaw((v) => !v)} active={raw} title="Show field names instead of data"><Braces className="h-4 w-4" /><span className="hidden xl:inline">Fields</span></ToolBtn>
+        <ToolBtn onClick={() => setPdfMode((v) => !v)} active={pdfMode} title="Show the real PDF (page breaks, growing text) next to the design"><FileText className="h-4 w-4" /><span className="hidden xl:inline">Live PDF</span></ToolBtn>
         <span className="mx-1 h-5 w-px bg-border" />
         <label className="flex items-center gap-1.5 text-xs text-subtle"><Eye className="h-4 w-4" aria-hidden /><span className="hidden lg:inline">Preview with</span>
+          <input className={cn(inputCls, 'w-32')} placeholder="Find invoice no." value={invoiceQ} onChange={(e) => setInvoiceQ(e.target.value)} aria-label="Find an invoice to preview with" />
           <Select className={cn(inputCls, 'w-48')} value={invoiceId ?? ''} onChange={(e) => setInvoiceId(e.target.value ? Number(e.target.value) : null)} aria-label="Preview data">
             <option value="">Sample invoice</option>
+            {invoiceId && !invoices.some((i) => i.id === invoiceId) && <option value={invoiceId}>{ctx.fields['invoice.number'] || `Invoice #${invoiceId}`}</option>}
             {invoices.map((i) => <option key={i.id} value={i.id}>{i.number} · {i.client} ({i.items} items)</option>)}
           </Select>
         </label>
@@ -451,7 +480,7 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceId, setInv
         </div>
       </div>
 
-      <div className="grid gap-3 lg:grid-cols-[220px_minmax(0,1fr)_290px]">
+      <div className={cn('grid gap-3', pdfMode ? 'lg:grid-cols-[220px_minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_minmax(0,1fr)_290px]' : 'lg:grid-cols-[220px_minmax(0,1fr)_290px]')}>
         {/* ------------------------------------------------ left: add + layers */}
         <aside className="scrollbar-thin flex max-h-[calc(100vh-15rem)] flex-col overflow-y-auto rounded-xl border border-border bg-surface p-3">
           <PanelTitle>Add to page</PanelTitle>
@@ -510,11 +539,12 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceId, setInv
               </div>
               {t.blocks.map((b) => (
                 <div key={b.id} onPointerDown={(e) => startMove(e, b)} onDoubleClick={(e) => { e.stopPropagation(); if (b.type === 'text' && !b.locked) setEditing(b.id); if (b.type === 'image') pickImage(b.id); }}
-                  style={{ position: 'absolute', left: b.x, top: b.y, width: b.w, height: b.type === 'totals' ? undefined : b.h, minHeight: b.type === 'totals' ? b.h : undefined, cursor: b.locked ? 'default' : editing === b.id ? 'text' : 'move', outline: selected !== b.id ? undefined : 'none' }}
+                  style={{ position: 'absolute', left: b.x, top: b.y, width: b.w, height: b.type === 'totals' || (b.type === 'text' && b.autoHeight !== false) ? undefined : b.h, minHeight: b.type === 'totals' || b.type === 'text' ? b.h : undefined, overflow: b.type === 'text' && b.autoHeight === false ? 'hidden' : undefined, cursor: b.locked ? 'default' : editing === b.id ? 'text' : 'move', opacity: b.showIf && !raw && !String(ctx.fields[b.showIf] ?? '').trim() ? 0.3 : undefined, outline: selected !== b.id ? undefined : 'none' }}
                   className={cn(selected !== b.id && editing !== b.id && 'hover:outline hover:outline-1 hover:outline-[rgba(83,105,220,.55)]')}>
                   {editing === b.id && b.type === 'text' ? (
                     <InlineText b={b} t={t} onChange={(text) => update(b.id, { text }, { key: `${b.id}:text` })} onDone={() => setEditing(null)} />
                   ) : <BlockContent b={b} t={t} ctx={ctx} raw={raw} onPickImage={() => pickImage(b.id)} />}
+                  {b.type === 'text' && b.autoHeight !== false && <GrowMarker h={b.h} />}
                 </div>
               ))}
             </div>
@@ -538,8 +568,18 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceId, setInv
           {uploading && <div className="absolute inset-0 flex items-center justify-center bg-surface/50 text-sm font-medium">Uploading image…</div>}
         </div>
 
+        {pdfMode && (
+          <div className="relative flex max-h-[calc(100vh-15rem)] min-h-[520px] flex-col overflow-hidden rounded-xl border border-border bg-muted/40">
+            <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs text-subtle">
+              <FileText className="h-3.5 w-3.5" />Generated PDF{invoiceId ? ` · ${ctx.fields['invoice.number'] ?? ''}` : ' · sample invoice'}
+              {pdfBusy && <span className="ml-auto animate-pulse">Updating…</span>}
+            </div>
+            {pdfError ? <p className="p-4 text-sm text-danger">{pdfError}</p> : pdfUrl ? <iframe title="Generated invoice PDF" src={`${pdfUrl}#toolbar=0&view=FitH`} className="h-full min-h-[480px] w-full flex-1 bg-white" /> : <Skeleton className="m-3 flex-1" />}
+          </div>
+        )}
+
         {/* ------------------------------------------------ right: properties */}
-        <aside className="scrollbar-thin max-h-[calc(100vh-15rem)] overflow-y-auto rounded-xl border border-border bg-surface p-3">
+        <aside className={cn('scrollbar-thin max-h-[calc(100vh-15rem)] overflow-y-auto rounded-xl border border-border bg-surface p-3', pdfMode && 'lg:col-span-3 xl:col-span-1')}>
           {!sel ? (
             <>
               <PanelTitle>Page</PanelTitle>
@@ -559,7 +599,9 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceId, setInv
                   <li>Double-click text to type directly on the page.</li>
                   <li>Arrow keys nudge (Shift for 10 pt). Delete removes. Ctrl+D duplicates.</li>
                   <li>Hold Alt while dragging to turn snapping off; Shift keeps a straight line.</li>
-                  <li>Everything below the green line moves down when an invoice has more items. Pin the footer to keep it at the bottom of the last page.</li>
+                  <li>Text boxes grow to fit their text (striped area). Everything that starts below a growing box moves down with it, so sections never overlap; content that does not fit continues on the next page.</li>
+                  <li>Everything below the green line moves with the items table. Pin the footer to keep it at the bottom of the last page.</li>
+                  <li><b>Live PDF</b> shows the generated PDF beside the design while you edit. Pick a real invoice under <b>Preview with</b> to test long addresses, terms and many lines.</li>
                   <li><b>Test PDF</b> shows exactly what clients will receive.</li>
                 </ul>
               </div>
@@ -571,6 +613,11 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceId, setInv
       </div>
     </div>
   );
+}
+
+/** Striped area showing how far a text box grows past its designed height for this invoice. */
+function GrowMarker({ h }: { h: number }) {
+  return <div aria-hidden style={{ position: 'absolute', left: 0, right: 0, top: h, bottom: 0, pointerEvents: 'none', borderTop: '1px dashed rgba(40,166,150,.7)', background: 'repeating-linear-gradient(135deg, rgba(40,166,150,.10) 0 4px, transparent 4px 8px)' }} />;
 }
 
 /** Text typed directly on the canvas, in the block's own font and size. */
@@ -626,6 +673,8 @@ function Props({ b, items, updateSel, onUpload, onDelete, onDuplicate, onReorder
         <Row label="Background"><ColorInput value={b.background} allowNone onChange={(v) => updateSel({ background: v }, 'bg')} /></Row>
         <Row label="Padding"><Num value={b.padding ?? 0} min={0} max={40} onChange={(v) => updateSel({ padding: v }, 'padding')} /></Row>
         <Row label="Spacing"><Num value={b.letterSpacing ?? 0} min={0} max={10} step={0.25} onChange={(v) => updateSel({ letterSpacing: v }, 'ls')} /></Row>
+        <Check checked={b.autoHeight !== false} onChange={(v) => updateSel({ autoHeight: v ? undefined : false })} label="Grow to fit text" />
+        <p className="mb-2 text-[11px] leading-snug text-subtle">{b.autoHeight !== false ? 'The box gets taller for long text and pushes everything below it down.' : 'The box keeps its height; extra text is cut off in the editor and may overlap in the PDF.'}</p>
       </>)}
 
       {b.type === 'image' && (<>
@@ -680,6 +729,17 @@ function Props({ b, items, updateSel, onUpload, onDelete, onDuplicate, onReorder
         {(['subtotal', 'discount', 'tax', 'total', 'paid', 'balance'] as const).map((k) => <Row key={k} label={{ subtotal: 'Subtotal', discount: 'Discount', tax: 'Tax', total: 'Total', paid: 'Paid', balance: 'Balance' }[k]}><input className={inputCls} value={b.labels[k]} onChange={(e) => updateSel({ labels: { ...b.labels, [k]: e.target.value } }, `l-${k}`)} /></Row>)}
       </>)}
 
+      {b.type !== 'items' && (<>
+        <PanelTitle>Visibility</PanelTitle>
+        <Row label="Show only if">
+          <Select className={inputCls} value={b.showIf ?? ''} onChange={(e) => updateSel({ showIf: e.target.value || undefined })}>
+            <option value="">Always shown</option>
+            {INVOICE_FIELDS.map((f) => <option key={f.key} value={f.key}>{f.group}: {f.label} has a value</option>)}
+          </Select>
+        </Row>
+        {b.showIf && <p className="mb-2 text-[11px] leading-snug text-subtle">Hidden (and takes no room) when the invoice has no {INVOICE_FIELDS.find((f) => f.key === b.showIf)?.label.toLowerCase() ?? b.showIf}. Faded on the page when the preview invoice has none.</p>}
+      </>)}
+
       <PanelTitle>Position & size (pt)</PanelTitle>
       <div className="grid grid-cols-2 gap-x-2">
         {(['x', 'y', 'w', 'h'] as const).map((k) => <Row key={k} label={{ x: 'X', y: 'Y', w: 'Width', h: 'Height' }[k]}><Num value={b[k]} step={1} min={k === 'w' ? 4 : k === 'h' ? 1 : undefined} onChange={(v) => updateSel({ [k]: v }, `pos-${k}`)} /></Row>)}
@@ -690,7 +750,12 @@ function Props({ b, items, updateSel, onUpload, onDelete, onDuplicate, onReorder
           <p className="text-[11px] leading-snug text-subtle">{b.pinned ? 'Stays exactly here on the last page (good for footers). The table never runs into it.' : 'Moves down with the items table when an invoice has more lines.'}</p>
         </div>
       )}
-      {!below && b.type !== 'items' && <p className="mt-1 text-[11px] text-subtle">Above the items table: printed exactly here on the first page.</p>}
+      {!below && b.type !== 'items' && (
+        <div className="mt-1 rounded-md border border-border p-2">
+          <Check checked={!!b.fixed} onChange={(v) => updateSel({ fixed: v || undefined })} label="Fixed position" />
+          <p className="text-[11px] leading-snug text-subtle">{b.fixed ? 'Printed exactly here on the first page, even when text above it grows (use for logos and backgrounds).' : 'Printed here on the first page; moves down if a text box above it grows, so nothing overlaps.'}</p>
+        </div>
+      )}
     </div>
   );
 }

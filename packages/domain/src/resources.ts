@@ -91,7 +91,9 @@ export const RESOURCES: ResourceDef[] = [
       f('name', 'Company name', 'text', { required: true, list: true, max: 190 }),
       ref('industryId', 'Industry', 'industries', { list: true, filter: true }),
       f('email', 'Email', 'email', { list: true }), f('phone', 'Telephone', 'phone', { list: true }),
-      f('website', 'Website', 'url'), f('address', 'Address', 'textarea'), f('tin', 'TIN', 'text'),
+      f('registrationNo', 'Company registration no.', 'text', { max: 60 }), f('phone2', 'Secondary telephone', 'phone'),
+      f('website', 'Website', 'url'), f('address', 'Registered address', 'textarea'), f('billingAddress', 'Billing address', 'textarea', { help: 'Printed under Bill To on invoices. Leave empty to use the registered address.' }),
+      f('tin', 'TIN', 'text'), f('vatNumber', 'VAT registration no.', 'text', { max: 40 }),
       f('billingType', 'Billing type', 'select', { options: ['One-time', 'Recurring', 'Retainer', 'Milestone'] }),
       f('billingEmail', 'Billing email', 'email'), f('billingNotes', 'Billing notes', 'textarea'),
       f('budget', 'Budget (LKR)', 'money'), f('requirements', 'Requirements', 'textarea'),
@@ -104,7 +106,7 @@ export const RESOURCES: ResourceDef[] = [
     key: 'client-contacts', model: 'clientContact', label: 'Contact person', plural: 'Contact persons', module: 'crm',
     permissions: { view: 'clients.view', create: 'clients.edit', edit: 'clients.edit', delete: 'clients.edit' },
     search: ['name', 'email', 'phone'], scope: { client: 'clientId' },
-    fields: [ref('clientId', 'Client', 'clients', { required: true, list: true, filter: true }), f('name', 'Name', 'text', { required: true, list: true }), f('role', 'Role', 'text', { list: true }), f('email', 'Email', 'email', { list: true }), f('phone', 'Phone', 'phone', { list: true }), f('isPrimary', 'Primary', 'boolean'), f('isApprover', 'Approves content', 'boolean', { list: true })],
+    fields: [ref('clientId', 'Client', 'clients', { required: true, list: true, filter: true }), f('name', 'Name', 'text', { required: true, list: true }), f('role', 'Designation', 'text', { list: true }), f('email', 'Email', 'email', { list: true }), f('phone', 'Phone', 'phone', { list: true }), f('phone2', 'Secondary phone', 'phone'), f('isPrimary', 'Primary', 'boolean'), f('isBilling', 'Billing contact (invoices)', 'boolean', { list: true }), f('isApprover', 'Approves content', 'boolean', { list: true })],
   },
   {
     key: 'client-social-profiles', model: 'clientSocialProfile', label: 'Social profile', plural: 'Social profiles', module: 'crm',
@@ -482,7 +484,7 @@ export const RESOURCES: ResourceDef[] = [
   {
     key: 'invoices', model: 'invoice', label: 'Invoice', plural: 'Invoices', module: 'finance', readOnly: true, createVia: '/finance/invoices',
     permissions: { view: 'finance.view' }, search: ['number', 'description'], defaultSort: { field: 'issueDate', dir: 'desc' }, scope: { client: 'clientId' },
-    fields: [f('number', 'Number', 'text', { list: true }), ref('clientId', 'Client', 'clients', { list: true, filter: true }), ref('projectId', 'Project', 'projects', { filter: true }), f('issueDate', 'Issued', 'date', { list: true }), f('dueDate', 'Due', 'date', { list: true }), f('total', 'Total', 'money', { list: true }), f('status', 'Status', 'select', { options: ['DRAFT', 'ISSUED', 'PARTIAL', 'PAID', 'VOID'], list: true, filter: true }), f('description', 'Description', 'textarea')],
+    fields: [f('number', 'Number', 'text', { list: true }), ref('clientId', 'Client', 'clients', { list: true, filter: true }), ref('projectId', 'Project', 'projects', { filter: true }), f('issueDate', 'Issued', 'date', { list: true }), f('dueDate', 'Due', 'date', { list: true }), f('total', 'Total', 'money', { list: true }), f('status', 'Status', 'select', { options: ['DRAFT', 'PRO_FORMA', 'ISSUED', 'PARTIAL', 'PAID', 'VOID'], list: true, filter: true }), f('description', 'Description', 'textarea')],
   },
   {
     key: 'journals', model: 'journal', label: 'Journal', plural: 'Journals', module: 'finance', readOnly: true, createVia: '/finance/journals',

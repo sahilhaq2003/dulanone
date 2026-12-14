@@ -56,6 +56,7 @@ enum InvoiceStatus {
   PARTIAL
   PAID
   VOID
+  PRO_FORMA
 }
 
 enum ApprovalStatus {
@@ -932,6 +933,10 @@ model Client {
   website          String?  @db.VarChar(255)
   address          String?  @db.Text
   tin              String?  @db.VarChar(40)
+  registrationNo   String?  @db.VarChar(60)
+  vatNumber        String?  @db.VarChar(40)
+  phone2           String?  @db.VarChar(40)
+  billingAddress   String?  @db.Text
   billingType      String?  @db.VarChar(30)
   billingNotes     String?  @db.Text
   billingEmail     String?  @db.VarChar(190)
@@ -992,6 +997,8 @@ model ClientContact {
   phone      String? @db.VarChar(40)
   isPrimary  Boolean @default(false)
   isApprover Boolean @default(false)
+  phone2     String? @db.VarChar(40)
+  isBilling  Boolean @default(false)
   client     Client  @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@index([clientId])
@@ -2435,6 +2442,8 @@ model InvoiceItem {
   taxRate     Decimal  @default(0) @db.Decimal(5, 2)
   taxAmount   Decimal  @default(0) @db.Decimal(18, 2)
   lineTotal   Decimal  @db.Decimal(18, 2)
+  accountCode String?  @db.VarChar(20)
+  kind        String   @default("service") @db.VarChar(20)
   invoice     Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   service     Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
 

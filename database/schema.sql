@@ -639,6 +639,10 @@ CREATE TABLE `clients` (
   `website` VARCHAR(255) NULL,
   `address` TEXT NULL,
   `tin` VARCHAR(40) NULL,
+  `registrationNo` VARCHAR(60) NULL,
+  `vatNumber` VARCHAR(40) NULL,
+  `phone2` VARCHAR(40) NULL,
+  `billingAddress` TEXT NULL,
   `billingType` VARCHAR(30) NULL,
   `billingNotes` TEXT NULL,
   `billingEmail` VARCHAR(190) NULL,
@@ -667,6 +671,8 @@ CREATE TABLE `client_contacts` (
   `phone` VARCHAR(40) NULL,
   `isPrimary` BOOLEAN NOT NULL DEFAULT false,
   `isApprover` BOOLEAN NOT NULL DEFAULT false,
+  `phone2` VARCHAR(40) NULL,
+  `isBilling` BOOLEAN NOT NULL DEFAULT false,
   PRIMARY KEY (`id`),
   INDEX `client_contacts_clientId_idx`(`clientId`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -1797,7 +1803,7 @@ CREATE TABLE `invoices` (
   `discount` DECIMAL(18, 2) NOT NULL DEFAULT 0,
   `taxAmount` DECIMAL(18, 2) NOT NULL DEFAULT 0,
   `total` DECIMAL(18, 2) NOT NULL,
-  `status` ENUM('DRAFT', 'ISSUED', 'PARTIAL', 'PAID', 'VOID') NOT NULL DEFAULT 'ISSUED',
+  `status` ENUM('DRAFT', 'ISSUED', 'PARTIAL', 'PAID', 'VOID', 'PRO_FORMA') NOT NULL DEFAULT 'ISSUED',
   `journalId` INTEGER NULL,
   `voidJournalId` INTEGER NULL,
   `paymentTerms` TEXT NULL,
@@ -1826,6 +1832,8 @@ CREATE TABLE `invoice_items` (
   `taxRate` DECIMAL(5, 2) NOT NULL DEFAULT 0,
   `taxAmount` DECIMAL(18, 2) NOT NULL DEFAULT 0,
   `lineTotal` DECIMAL(18, 2) NOT NULL,
+  `accountCode` VARCHAR(20) NULL,
+  `kind` VARCHAR(20) NOT NULL DEFAULT 'service',
   PRIMARY KEY (`id`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
@@ -2157,8 +2165,8 @@ CREATE TABLE `campaign_access` (
   `campaignId` INTEGER NOT NULL,
   `userId` INTEGER NOT NULL,
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  INDEX `campaign_access_userId_idx`(`userId`),
-  PRIMARY KEY (`campaignId`, `userId`)
+  PRIMARY KEY (`campaignId`, `userId`),
+  INDEX `campaign_access_userId_idx`(`userId`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE `campaign_proposals` (
@@ -2171,8 +2179,8 @@ CREATE TABLE `campaign_proposals` (
   `createdById` INTEGER NULL,
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updatedAt` DATETIME(3) NOT NULL,
-  INDEX `campaign_proposals_campaignId_idx`(`campaignId`),
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  INDEX `campaign_proposals_campaignId_idx`(`campaignId`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE `campaign_packages` (
@@ -2639,11 +2647,9 @@ ALTER TABLE `chat_messages` ADD CONSTRAINT `chat_messages_replyToId_fkey` FOREIG
 ALTER TABLE `chat_reactions` ADD CONSTRAINT `chat_reactions_messageId_fkey` FOREIGN KEY (`messageId`) REFERENCES `chat_messages`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `chat_reactions` ADD CONSTRAINT `chat_reactions_userId_fkey` FOREIGN KEY (`userId`) REFERENCES `users`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `sales_campaigns` ADD CONSTRAINT `sales_campaigns_ownerId_fkey` FOREIGN KEY (`ownerId`) REFERENCES `users`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
-ALTER TABLE `campaign_packages` ADD CONSTRAINT `campaign_packages_campaignId_fkey` FOREIGN KEY (`campaignId`) REFERENCES `sales_campaigns`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
-
 ALTER TABLE `campaign_access` ADD CONSTRAINT `campaign_access_campaignId_fkey` FOREIGN KEY (`campaignId`) REFERENCES `sales_campaigns`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
-
 ALTER TABLE `campaign_proposals` ADD CONSTRAINT `campaign_proposals_campaignId_fkey` FOREIGN KEY (`campaignId`) REFERENCES `sales_campaigns`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `campaign_packages` ADD CONSTRAINT `campaign_packages_campaignId_fkey` FOREIGN KEY (`campaignId`) REFERENCES `sales_campaigns`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `trial_enrollments` ADD CONSTRAINT `trial_enrollments_campaignId_fkey` FOREIGN KEY (`campaignId`) REFERENCES `sales_campaigns`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE `trial_enrollments` ADD CONSTRAINT `trial_enrollments_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE `trial_enrollments` ADD CONSTRAINT `trial_enrollments_clientId_fkey` FOREIGN KEY (`clientId`) REFERENCES `clients`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;

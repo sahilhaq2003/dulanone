@@ -22,7 +22,7 @@ portalRouter.get('/portal/overview', route(async (req, res) => {
     prisma.client.findUniqueOrThrow({ where: { id: clientId }, select: { id: true, name: true, referenceNo: true } }),
     prisma.project.findMany({ where: { clientId, archived: false, projectType: { not: 'internal' } }, select: { id: true, referenceNo: true, name: true, status: true, progress: true, startDate: true, dueDate: true, milestones: { select: { id: true, name: true, dueDate: true, status: true }, orderBy: { position: 'asc' } } } }),
     prisma.contentItem.findMany({ where: { clientId, statusKey: 'client_review', archived: false }, select: { id: true, title: true, publishAt: true, platforms: true, clientDeadline: true } }),
-    prisma.invoice.findMany({ where: { clientId, status: { not: 'DRAFT' } }, select: { id: true, number: true, issueDate: true, dueDate: true, total: true, status: true, receipts: { select: { amount: true, voidJournalId: true } } }, orderBy: { issueDate: 'desc' } }),
+    prisma.invoice.findMany({ where: { clientId, status: { notIn: ['DRAFT', 'PRO_FORMA'] } }, select: { id: true, number: true, issueDate: true, dueDate: true, total: true, status: true, receipts: { select: { amount: true, voidJournalId: true } } }, orderBy: { issueDate: 'desc' } }),
     prisma.approvalRequest.findMany({ where: { status: 'PENDING', steps: { some: { assigneeId: u.id, isClient: true, decision: 'PENDING' } } }, select: { id: true, title: true, type: true, createdAt: true, entityType: true, entityId: true } }),
   ]);
   res.json({ data: { client, projects, contentForReview: review, approvals, invoices: invoices.map(({ receipts, ...i }) => ({ ...i, balance: toDec(outstanding(dec(i.total), receipts.map((r) => ({ amount: dec(r.amount), voided: !!r.voidJournalId })))) })) } });
@@ -54,7 +54,7 @@ portalRouter.post('/portal/content/:id/comments', route(async (req, res) => {
 portalRouter.get('/portal/invoices/:id/pdf', route(async (req, res) => {
   const u = currentUser(req);
   const clientId = clientOf(u);
-  const inv = await prisma.invoice.findFirst({ where: { id: intParam(req.params.id), clientId }, include: { client: { select: { id: true, name: true } }, items: true, receipts: true } });
+  const inv = await prisma.invoice.findFirst({ where: { id: intParam(req.params.id), clientId, status: { notIn: ['DRAFT', 'PRO_FORMA'] } }, include: { client: { select: { id: true, name: true } }, items: true, receipts: true } });
   if (!inv) throw notFound();
   const paid = inv.receipts.filter((r) => !r.voidJournalId).reduce((a, r) => a + dec(r.amount), 0);
   const pdf = await renderInvoicePdf({ ...inv, paid: toDec(paid), balance: toDec(dec(inv.total) - paid) });

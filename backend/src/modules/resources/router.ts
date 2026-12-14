@@ -249,7 +249,7 @@ const DELETE_RULES: Record<string, DeleteRule> = {
   journals: async () => 'Posted journals are never deleted — post a reversing journal instead.',
   payslips: async () => 'Posted payslips are reversed through payroll, not deleted, so the ledger stays correct.',
   'team-payments': async () => 'Payment advices are cancelled from Team Payments so the related fees and ledger stay correct.',
-  invoices: async (_tx, row) => (row.status === 'DRAFT' ? null : 'Issued invoices are voided, not deleted (open the invoice → Void). This keeps the ledger and receipts correct.'),
+  invoices: async (_tx, row) => (row.status === 'DRAFT' || row.status === 'PRO_FORMA' ? null : 'Issued invoices are voided, not deleted (open the invoice → Void). This keeps the ledger and receipts correct.'),
   expenses: async (_tx, row) => (row.journalId ? 'This expense is posted to the ledger — reject or reverse it instead of deleting.' : null),
   cheques: async (_tx, row) => (row.journalId ? 'This cheque is posted to the ledger — cancel or bounce it instead of deleting.' : null),
   'team-fees': async (_tx, row) => (row.journalId ? 'This fee is posted to the ledger — it cannot be deleted.' : null),
@@ -259,7 +259,7 @@ const DELETE_RULES: Record<string, DeleteRule> = {
   clients: async (tx, row, _u, permanent) => {
     if (!permanent) return null;
     // Draft invoices are deleted with the client; issued, paid or voided invoices and ledger journals are tax/accounting records.
-    const [inv, jnl] = await Promise.all([tx.invoice.count({ where: { clientId: row.id, status: { not: 'DRAFT' } } }), tx.journal.count({ where: { clientId: row.id } })]);
+    const [inv, jnl] = await Promise.all([tx.invoice.count({ where: { clientId: row.id, status: { notIn: ['DRAFT', 'PRO_FORMA'] } } }), tx.journal.count({ where: { clientId: row.id } })]);
     return inv || jnl ? `This client has ${inv} issued/paid/voided invoice(s) and ${jnl} ledger journal(s). Those are accounting and tax records and are never erased, so this client cannot be deleted permanently — move it to the recycle bin instead (it disappears from every list).` : null;
   },
 };
@@ -300,7 +300,7 @@ const CONNECTED: Record<string, {
     purge: async (tx, row) => {
       const users = (await tx.user.findMany({ where: { clientId: row.id, kind: 'CLIENT' }, select: { id: true } })).map((x: { id: number }) => x.id);
       await disableUsers(tx, users);
-      const drafts = await tx.invoice.deleteMany({ where: { clientId: row.id, status: 'DRAFT' } }); // items cascade
+      const drafts = await tx.invoice.deleteMany({ where: { clientId: row.id, status: { in: ['DRAFT', 'PRO_FORMA'] } } }); // items cascade
       const removed = [...(users.length ? [`${users.length} client portal login(s) disabled`] : []), ...(drafts.count ? [`${drafts.count} draft invoice(s)`] : [])];
       return { disabledUsers: users, removed };
     },

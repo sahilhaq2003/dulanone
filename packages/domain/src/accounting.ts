@@ -36,6 +36,8 @@ export const DEFAULT_ACCOUNTS = {
   etfPayable: '2320',
   apitPayable: '2330',
   payable: '2000',
+  /** Liability: advertising money clients pay us to spend on their behalf (not revenue). */
+  clientAdFunds: '2160',
 } as const;
 export type AccountMap = { -readonly [K in keyof typeof DEFAULT_ACCOUNTS]: string };
 
@@ -140,12 +142,30 @@ export function invoicePosting(t: { net: Minor; tax: Minor; revenueAccount?: str
   return lines;
 }
 
+/**
+ * Dr Receivable (net + tax) / Cr each line's own account (+ Cr Output VAT).
+ * Lines on the same account are combined; zero amounts are skipped.
+ */
+export function invoiceAllocationPosting(t: { allocations: { account: string; amount: Minor }[]; tax: Minor; projectId?: number | null; clientId?: number | null }, acc: AccountMap = { ...DEFAULT_ACCOUNTS }): PostingLine[] {
+  const tag = { projectId: t.projectId ?? null, clientId: t.clientId ?? null };
+  const byAccount = new Map<string, Minor>();
+  for (const a of t.allocations) byAccount.set(a.account, (byAccount.get(a.account) ?? 0) + a.amount);
+  const net = sum([...byAccount.values()]);
+  const lines = [debit(acc.receivable, net + t.tax, tag)];
+  for (const [account, amount] of byAccount) if (amount) lines.push(credit(account, amount, tag));
+  if (t.tax) lines.push(credit(acc.outputVat, t.tax, tag));
+  return lines;
+}
+
 /** Outstanding = total − non-voided receipts. */
 export function outstanding(total: Minor, receipts: { amount: Minor; voided?: boolean }[]): Minor {
   return total - sum(receipts.filter((r) => !r.voided).map((r) => r.amount));
 }
 
-export type InvoiceStatus = 'DRAFT' | 'ISSUED' | 'PARTIAL' | 'PAID' | 'VOID';
+export type InvoiceStatus = 'DRAFT' | 'PRO_FORMA' | 'ISSUED' | 'PARTIAL' | 'PAID' | 'VOID';
+/** Statuses that are real, posted invoices (drafts and pro formas are not in the ledger). */
+export const POSTED_INVOICE_STATUSES = ['ISSUED', 'PARTIAL', 'PAID'] as const;
+
 export function invoiceStatus(total: Minor, paid: Minor, voided: boolean): InvoiceStatus {
   if (voided) return 'VOID';
   if (paid <= 0) return 'ISSUED';

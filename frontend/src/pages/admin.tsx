@@ -131,10 +131,10 @@ export function IntegrationsAdmin() {
 }
 
 const SETTING_HELP: Record<string, string> = {
-  'company.name': 'Legal company name on invoices and reports', 'invoice.bank.account': 'Bank account printed on invoices', 'tax.vatEnabled': '1 to allow VAT on invoices (requires tax.vatNumber)', 'tax.vatRate': 'Default VAT %',
+  'company.name': 'Legal company name on invoices and reports', 'company.registrationNo': 'Company registration number printed on invoices', 'finance.accounts.clientAdFunds': 'Liability account for client-funded advertising on invoices (default 2160, created on first use)', 'invoice.bank.account': 'Bank account printed on invoices', 'tax.vatEnabled': '1 to allow VAT on invoices (requires tax.vatNumber)', 'tax.vatRate': 'Default VAT %',
   'payroll.epfEmployeePct': 'EPF employee %', 'payroll.epfEmployerPct': 'EPF employer %', 'payroll.etfEmployerPct': 'ETF employer %', 'system.timezone': 'Default timezone', 'time.allowOverlappingEntries': 'true to allow overlapping time entries',
 };
-const SUGGESTED = ['company.name', 'company.tagline', 'company.address', 'company.email', 'company.phone', 'company.website', 'company.tin', 'invoice.bank.beneficiary', 'invoice.bank.name', 'invoice.bank.branch', 'invoice.bank.account', 'invoice.bank.swift', 'invoice.footer', 'tax.vatEnabled', 'tax.vatNumber', 'tax.vatRate', 'payroll.epfEmployeePct', 'payroll.epfEmployerPct', 'payroll.etfEmployerPct', 'finance.fiscalStartMonth', 'system.timezone', 'time.allowOverlappingEntries'];
+const SUGGESTED = ['company.name', 'company.tagline', 'company.address', 'company.registrationNo', 'company.email', 'company.phone', 'company.website', 'company.tin', 'invoice.bank.beneficiary', 'invoice.bank.name', 'invoice.bank.branch', 'invoice.bank.account', 'invoice.bank.swift', 'invoice.footer', 'finance.accounts.clientAdFunds', 'tax.vatEnabled', 'tax.vatNumber', 'tax.vatRate', 'payroll.epfEmployeePct', 'payroll.epfEmployerPct', 'payroll.etfEmployerPct', 'finance.fiscalStartMonth', 'system.timezone', 'time.allowOverlappingEntries'];
 
 // The canvas editor is large; load it only when its tab is opened.
 const InvoiceTemplateEditor = lazy(() => import('./invoiceTemplate').then((m) => ({ default: m.InvoiceTemplateEditor })));

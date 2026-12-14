@@ -21,6 +21,10 @@ const base = {
   locked: z.boolean().optional(),
   /** Below the items table: stay at this exact spot on the last page instead of moving with the table. */
   pinned: z.boolean().optional(),
+  /** Above the items table: stay at this exact spot on the first page instead of moving down when text above it grows. */
+  fixed: z.boolean().optional(),
+  /** Print this block only when this field has a value (e.g. the "PAYMENT TERMS" heading only when there are terms). */
+  showIf: z.string().max(60).optional(),
   name: z.string().max(60).optional(),
 };
 
@@ -34,6 +38,8 @@ export const textBlockSchema = z.object({
   padding: z.number().min(0).max(40).optional(),
   uppercase: z.boolean().optional(),
   letterSpacing: z.number().min(0).max(10).optional(),
+  /** Grow the box to fit its text (default on). Off: the box keeps its designed height. */
+  autoHeight: z.boolean().optional(),
 });
 export const imageBlockSchema = z.object({ ...base, type: z.literal('image'), fileId: z.number().int().positive().nullable(), fit: z.enum(['contain', 'cover']) });
 export const rectBlockSchema = z.object({ ...base, type: z.literal('rect'), fill: color.nullable(), stroke: color.nullable(), strokeWidth: z.number().min(0).max(20), radius: z.number().min(0).max(100) });
@@ -81,6 +87,7 @@ export const INVOICE_FIELDS: { key: string; label: string; group: string }[] = [
   { key: 'company.name', label: 'Company name', group: 'Company' },
   { key: 'company.tagline', label: 'Tagline', group: 'Company' },
   { key: 'company.address', label: 'Address', group: 'Company' },
+  { key: 'company.registrationNo', label: 'Registration no.', group: 'Company' },
   { key: 'company.phone', label: 'Phone', group: 'Company' },
   { key: 'company.email', label: 'Email', group: 'Company' },
   { key: 'company.website', label: 'Website', group: 'Company' },
@@ -97,14 +104,22 @@ export const INVOICE_FIELDS: { key: string; label: string; group: string }[] = [
   { key: 'invoice.paymentTerms', label: 'Payment terms', group: 'Invoice' },
   { key: 'invoice.notes', label: 'Notes', group: 'Invoice' },
   { key: 'invoice.footer', label: 'Footer text (settings)', group: 'Invoice' },
-  { key: 'client.name', label: 'Client name', group: 'Client' },
-  { key: 'client.address', label: 'Client address', group: 'Client' },
+  { key: 'client.name', label: 'Company name', group: 'Client' },
+  { key: 'client.registrationNo', label: 'Registration no.', group: 'Client' },
+  { key: 'client.address', label: 'Billing address', group: 'Client' },
+  { key: 'client.contactName', label: 'Contact person', group: 'Client' },
+  { key: 'client.contactDesignation', label: 'Designation', group: 'Client' },
+  { key: 'client.phone', label: 'Primary telephone', group: 'Client' },
+  { key: 'client.phone2', label: 'Secondary telephone', group: 'Client' },
+  { key: 'client.email', label: 'Email', group: 'Client' },
+  { key: 'client.reference', label: 'Client reference no.', group: 'Client' },
   { key: 'client.tin', label: 'Client TIN', group: 'Client' },
-  { key: 'client.email', label: 'Client email', group: 'Client' },
+  { key: 'client.vat', label: 'Client VAT number', group: 'Client' },
   { key: 'invoice.subtotal', label: 'Subtotal', group: 'Amounts' },
   { key: 'invoice.discount', label: 'Discount', group: 'Amounts' },
   { key: 'invoice.tax', label: 'Tax (VAT)', group: 'Amounts' },
   { key: 'invoice.total', label: 'Total', group: 'Amounts' },
+  { key: 'invoice.totalLkr', label: 'Total in LKR (foreign-currency invoices)', group: 'Amounts' },
   { key: 'invoice.paid', label: 'Paid', group: 'Amounts' },
   { key: 'invoice.balance', label: 'Balance due', group: 'Amounts' },
   { key: 'bank.beneficiary', label: 'Beneficiary', group: 'Bank' },
@@ -124,14 +139,36 @@ export interface InvoiceRenderContext {
 
 const FIELD_RE = /\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g;
 /**
- * Replaces {{fields}}. A line whose fields are all empty is dropped, so
- * "TIN {{company.tin}}" disappears when there is no TIN.
+ * Replaces {{fields}}. Empty values never leave blank labels behind:
+ *  - a line whose fields are all empty is dropped ("TIN {{client.tin}}" disappears without a TIN);
+ *  - punctuation between two fields is dropped when either side is empty
+ *    ("Tel: {{phone}} / {{phone2}}" → "Tel: 011 234 5678");
+ *  - a label between two fields belongs to the field after it
+ *    ("TIN: {{tin}}  VAT: {{vat}}" → "VAT: 1234" when there is no TIN).
+ * Values with several lines (addresses) stay several lines.
  */
 export function fillTemplateText(text: string, fields: Record<string, string>): string {
+  const val = (k: string) => String(fields[k] ?? '').replace(/\r/g, '').trim();
   return text.split('\n').flatMap((line) => {
-    const keys = [...line.matchAll(FIELD_RE)].map((m) => m[1]!);
-    if (keys.length && keys.every((k) => !(fields[k] ?? '').trim())) return [];
-    return [line.replace(FIELD_RE, (_, k: string) => fields[k] ?? '')];
+    const parts = line.split(FIELD_RE); // [lit0, key1, lit1, key2, …, litN]
+    if (parts.length === 1) return [line];
+    const keys = parts.filter((_, i) => i % 2 === 1);
+    const lits = parts.filter((_, i) => i % 2 === 0);
+    const vals = keys.map(val);
+    if (vals.every((v) => !v)) return [];
+    const isLabel = (s: string) => /[\p{L}\p{N}]/u.test(s);
+    const labelled = lits.slice(1, -1).some(isLabel);
+    let out = !vals[0] && labelled ? '' : lits[0]!;
+    let any = !!vals[0];
+    out += vals[0];
+    for (let i = 1; i < keys.length; i++) {
+      const lit = lits[i]!, v = vals[i]!;
+      if (v) out += any ? lit : isLabel(lit) ? lit.trimStart() : '';
+      out += v;
+      any ||= !!v;
+    }
+    out += lits[lits.length - 1];
+    return [out.trimEnd()];
   }).join('\n');
 }
 
@@ -146,17 +183,17 @@ export const DEFAULT_INVOICE_TEMPLATE: InvoiceTemplate = {
     { id: 'band', type: 'rect', name: 'Header band', x: 0, y: 0, w: PAGE.width, h: 8, fill: '#5369dc', stroke: null, strokeWidth: 0, radius: 0, locked: false },
     { id: 'logo', type: 'image', name: 'Company logo', x: 40, y: 36, w: 58, h: 58, fileId: null, fit: 'contain' },
     { id: 'company', type: 'text', name: 'Company name', x: 108, y: 40, w: 225, h: 24, text: '{{company.name}}', fontSize: 18, bold: true, color: '#111d34', align: 'left' },
-    { id: 'companyInfo', type: 'text', name: 'Company details', x: 108, y: 66, w: 225, h: 70, text: '{{company.tagline}}\n{{company.address}}\n{{company.phone}}  {{company.email}}\n{{company.website}}\nTIN {{company.tin}}\nVAT {{company.vat}}', fontSize: 8.5, color: '#5b6678', align: 'left' },
+    { id: 'companyInfo', type: 'text', name: 'Company details', x: 108, y: 66, w: 225, h: 70, text: '{{company.tagline}}\n{{company.address}}\nReg. No. {{company.registrationNo}}\n{{company.phone}}  {{company.email}}\n{{company.website}}\nTIN {{company.tin}}  VAT {{company.vat}}', fontSize: 8.5, color: '#5b6678', align: 'left' },
     { id: 'title', type: 'text', name: 'Title', x: 335, y: 38, w: 220, h: 30, text: '{{invoice.title}}', fontSize: 24, bold: true, color: '#111d34', align: 'right', letterSpacing: 1 },
     { id: 'meta', type: 'text', name: 'Invoice details', x: 335, y: 72, w: 220, h: 56, text: 'No. {{invoice.number}}\nIssued {{invoice.issueDate}}\nDue {{invoice.dueDate}}\nRef {{invoice.reference}}', fontSize: 9, color: '#5b6678', align: 'right' },
     { id: 'billToLabel', type: 'text', name: 'Bill to label', x: 40, y: 158, w: 200, h: 14, text: 'BILL TO', fontSize: 8, bold: true, color: '#5369dc', align: 'left', letterSpacing: 1 },
-    { id: 'billTo', type: 'text', name: 'Client', x: 40, y: 174, w: 280, h: 48, text: '{{client.name}}\n{{client.address}}\nTIN {{client.tin}}', fontSize: 10, color: '#1c2b42', align: 'left' },
+    { id: 'billTo', type: 'text', name: 'Client', x: 40, y: 174, w: 280, h: 48, text: '{{client.name}}\nReg. No. {{client.registrationNo}}\n{{client.address}}\nAttn: {{client.contactName}}, {{client.contactDesignation}}\nTel: {{client.phone}} / {{client.phone2}}\n{{client.email}}\nClient ref: {{client.reference}}\nTIN: {{client.tin}}  VAT: {{client.vat}}', fontSize: 10, color: '#1c2b42', align: 'left' },
     { id: 'period', type: 'text', name: 'Service period', x: 335, y: 174, w: 220, h: 14, text: 'Service period: {{invoice.servicePeriod}}', fontSize: 9, color: '#5b6678', align: 'right' },
     { id: 'items', type: 'items', name: 'Items table', x: 40, y: 240, w: 515.28, h: 120, fontSize: 9, headerBg: '#eef1f7', headerColor: '#111d34', textColor: '#1c2b42', borderColor: '#e4e9f1', stripe: null, labels: { description: 'Description', quantity: 'Qty', unitPrice: 'Unit price', amount: 'Amount' }, showQuantity: true, showUnitPrice: true },
     { id: 'totals', type: 'totals', name: 'Totals', x: 335, y: 372, w: 220.28, h: 110, fontSize: 9.5, color: '#1c2b42', accent: '#5369dc', highlightBalance: true, labels: { subtotal: 'Subtotal', discount: 'Discount', tax: 'VAT', total: 'Total', paid: 'Paid', balance: 'Balance due' }, showPaid: true },
-    { id: 'termsLabel', type: 'text', name: 'Payment terms label', x: 40, y: 500, w: 250, h: 14, text: 'PAYMENT TERMS', fontSize: 8, bold: true, color: '#5369dc', align: 'left', letterSpacing: 1 },
-    { id: 'terms', type: 'text', name: 'Payment terms', x: 40, y: 516, w: 515, h: 30, text: '{{invoice.paymentTerms}}', fontSize: 9, color: '#1c2b42', align: 'left' },
-    { id: 'bankLabel', type: 'text', name: 'Bank details label', x: 40, y: 556, w: 250, h: 14, text: 'BANK DETAILS', fontSize: 8, bold: true, color: '#5369dc', align: 'left', letterSpacing: 1 },
+    { id: 'termsLabel', type: 'text', name: 'Payment terms label', x: 40, y: 500, w: 250, h: 14, text: 'PAYMENT TERMS', fontSize: 8, bold: true, color: '#5369dc', align: 'left', letterSpacing: 1, showIf: 'invoice.paymentTerms' },
+    { id: 'terms', type: 'text', name: 'Payment terms', x: 40, y: 516, w: 515, h: 30, text: '{{invoice.paymentTerms}}', fontSize: 9, color: '#1c2b42', align: 'left', showIf: 'invoice.paymentTerms' },
+    { id: 'bankLabel', type: 'text', name: 'Bank details label', x: 40, y: 556, w: 250, h: 14, text: 'BANK DETAILS', fontSize: 8, bold: true, color: '#5369dc', align: 'left', letterSpacing: 1, showIf: 'bank.account' },
     { id: 'bank', type: 'text', name: 'Bank details', x: 40, y: 572, w: 300, h: 66, text: 'Beneficiary: {{bank.beneficiary}}\nBank: {{bank.name}}\nBranch: {{bank.branch}}\nAccount: {{bank.account}}\nSWIFT: {{bank.swift}}', fontSize: 9, color: '#1c2b42', align: 'left' },
     { id: 'footerLine', type: 'line', name: 'Footer line', x: 40, y: 790, w: 515.28, h: 1, color: '#e4e9f1', thickness: 0.75, pinned: true },
     { id: 'footer', type: 'text', name: 'Footer', x: 40, y: 798, w: 515.28, h: 14, text: '{{invoice.footer}}', fontSize: 8, color: '#5b6678', align: 'center', pinned: true },
@@ -171,7 +208,8 @@ export const SAMPLE_INVOICE_CONTEXT: InvoiceRenderContext = {
     'company.email': 'accounts@example.com', 'company.website': 'www.example.com', 'company.tin': '123456789', 'company.vat': '',
     'invoice.title': 'INVOICE', 'invoice.number': 'INV-2026-0001', 'invoice.issueDate': '07 Dec 2026', 'invoice.dueDate': '21 Dec 2026', 'invoice.reference': 'PRJ-0042',
     'invoice.servicePeriod': 'December 2026', 'invoice.status': 'Issued', 'invoice.currency': 'LKR', 'invoice.paymentTerms': 'Payment due within 14 days of the invoice date.', 'invoice.notes': '',
-    'invoice.footer': 'Thank you for your business.', 'client.name': 'Sample Client (Pvt) Ltd', 'client.address': '45 Lake Road, Kandy', 'client.tin': '', 'client.email': 'finance@client.example',
+    'invoice.footer': 'Thank you for your business.', 'client.name': 'Sample Client (Pvt) Ltd', 'client.registrationNo': 'PV 00123456', 'client.address': '45 Lake Road\nKandy', 'client.contactName': 'Nimal Perera', 'client.contactDesignation': 'Finance Manager',
+    'client.phone': '+94 81 222 3344', 'client.phone2': '', 'client.reference': 'DP-CL-2026-1001', 'client.tin': '', 'client.vat': '', 'client.email': 'finance@client.example',
     'invoice.subtotal': '150,000.00', 'invoice.discount': '', 'invoice.tax': '', 'invoice.total': '150,000.00', 'invoice.paid': '50,000.00', 'invoice.balance': '100,000.00',
     'bank.beneficiary': 'Your Company (Pvt) Ltd', 'bank.name': 'Commercial Bank', 'bank.branch': 'Colombo', 'bank.account': '1000 2345 6789', 'bank.swift': 'CCEYLKLX',
   },
@@ -212,3 +250,236 @@ export function totalsRows(b: TotalsBlock, t: InvoiceRenderContext['totals'], cu
 }
 /** Approximate line height used by pdfkit for the standard fonts (ascender − descender + gap). */
 export const LINE_HEIGHT = 1.16;
+
+/* ------------------------------------------------------------------ flowing layout
+ *
+ * One layout engine for the PDF (and anything that wants to show the PDF's
+ * exact page breaks). The template is a design; the layout is where each block
+ * really lands for one invoice:
+ *
+ *  - Text boxes grow to fit their text (unless "grow to fit" is off).
+ *  - When a block grows, every flowing block that starts below it moves down by
+ *    the same amount, so the designed spacing between sections is kept and
+ *    nothing overlaps (payment terms never run into bank details).
+ *  - The items table grows with its lines; blocks below it move with it, up or down.
+ *  - Content that does not fit on the page continues on the next page: the
+ *    items table repeats its header; long text is split between lines; other
+ *    blocks move to the next page whole.
+ *  - "Fixed" blocks above the table stay exactly where they were placed on the
+ *    first page; "pinned" blocks below the table stay exactly where they were
+ *    placed on the last page, and flowing content never runs into them.
+ */
+
+/** Font metrics the layout needs; the PDF renderer supplies pdfkit's own. */
+export interface LayoutMeasurer {
+  /** Width of one line of a text block's text (font, size and letter spacing included). */
+  textWidth(b: TextBlock, s: string): number;
+  /** Line advance of a text block (pdfkit: currentLineHeight(true)). */
+  lineHeight(b: TextBlock): number;
+  /** Height of one items-table row. */
+  itemRowHeight(b: ItemsBlock, item: InvoiceRenderContext['items'][number]): number;
+}
+
+export type PlacedBlock =
+  | { kind: 'text'; block: TextBlock; page: number; y: number; h: number; lines: string[]; lineHeight: number }
+  | { kind: 'block'; block: Exclude<TemplateBlock, TextBlock | ItemsBlock>; page: number; y: number; h: number }
+  | { kind: 'header'; block: ItemsBlock; page: number; y: number; h: number }
+  | { kind: 'row'; block: ItemsBlock; page: number; y: number; h: number; index: number }
+  | { kind: 'empty'; block: ItemsBlock; page: number; y: number; h: number };
+
+export interface InvoiceLayout {
+  pages: number;
+  /** In template (layer) order; a block split across pages appears once per page. */
+  placed: PlacedBlock[];
+}
+
+/** Text a text block prints for an invoice (fields filled, uppercase applied). */
+export function blockText(b: TextBlock, fields: Record<string, string>): string {
+  const text = fillTemplateText(b.text, fields);
+  return b.uppercase ? text.toUpperCase() : text;
+}
+
+/**
+ * Greedy word wrap. Paragraph breaks are kept; words longer than the width are
+ * broken between characters; trailing blank lines are dropped.
+ */
+export function wrapText(text: string, maxWidth: number, width: (s: string) => number): string[] {
+  const out: string[] = [];
+  const breakWord = (word: string): string[] => {
+    const parts: string[] = [];
+    let cur = '';
+    for (const ch of word) {
+      if (cur && width(cur + ch) > maxWidth) { parts.push(cur); cur = ch; } else cur += ch;
+    }
+    if (cur) parts.push(cur);
+    return parts;
+  };
+  for (const para of text.replace(/\r/g, '').split('\n')) {
+    if (!para.trim()) { out.push(''); continue; }
+    const tokens = para.split(/(?<=\s)(?=\S)/);
+    let line = '';
+    for (const tok of tokens) {
+      const cand = line + tok;
+      if (width(cand.trimEnd()) <= maxWidth) { line = cand; continue; }
+      if (line.trim()) out.push(line.trimEnd());
+      if (width(tok.trimEnd()) <= maxWidth) { line = tok; continue; }
+      const pieces = breakWord(tok.trimEnd());
+      out.push(...pieces.slice(0, -1));
+      line = (pieces[pieces.length - 1] ?? '') + (/\s$/.test(tok) ? ' ' : '');
+    }
+    out.push(line.trimEnd());
+  }
+  while (out.length && !out[out.length - 1]!.trim()) out.pop();
+  return out;
+}
+
+const EPS = 0.01;
+
+export function layoutInvoice(t: InvoiceTemplate, ctx: InvoiceRenderContext, m: LayoutMeasurer): InvoiceLayout {
+  const items = t.blocks.find((b): b is ItemsBlock => b.type === 'items')!;
+  const below = (b: TemplateBlock) => isBelowTable(b, items);
+  const pinned = t.blocks.filter((b) => below(b) && b.pinned);
+  const isFixed = (b: TemplateBlock) => b.type !== 'items' && (below(b) ? !!b.pinned : !!b.fixed);
+  /** Flowing content stops here on every page (above the pinned footer). */
+  const bottomLimit = pinned.length ? Math.min(...pinned.map((b) => b.y)) - 8 : PAGE.height - PAGE.margin;
+  const pageTop = PAGE.margin;
+
+  const segs = new Map<string, PlacedBlock[]>();
+  const add = (p: PlacedBlock) => { const l = segs.get(p.block.id) ?? []; l.push(p); segs.set(p.block.id, l); };
+  const ends = new Map<string, { page: number; y: number }>();
+  let lastPage = 0;
+
+  const textInfo = (b: TextBlock) => {
+    const pad = b.padding ?? 0;
+    const lines = wrapText(blockText(b, ctx.fields), Math.max(1, b.w - pad * 2), (s) => m.textWidth(b, s));
+    const lh = m.lineHeight(b);
+    const content = lines.length ? pad * 2 + lines.length * lh : 0;
+    return { pad, lines, lh, h: b.autoHeight === false ? b.h : Math.max(b.h, content) };
+  };
+  const fixedHeight = (b: Exclude<TemplateBlock, TextBlock | ItemsBlock>) =>
+    b.type === 'totals' ? totalsRows(b, ctx.totals, ctx.currency).length * totalsRowHeight(b) : b.h;
+
+  // Where a block may run to: designed spots past the limit are kept as long as the block has not moved.
+  const limitFor = (b: TemplateBlock, page: number, y: number) => (page === 0 && y <= b.y + EPS ? Math.max(bottomLimit, b.y + b.h) : bottomLimit);
+  const atPageTop = (page: number, y: number) => page > 0 && y <= pageTop + EPS;
+  const later = (a: { page: number; y: number }, b: { page: number; y: number }) => a.page > b.page || (a.page === b.page && a.y > b.y + EPS);
+
+  const hidden = (b: TemplateBlock) => !!b.showIf && !String(ctx.fields[b.showIf] ?? '').trim();
+  /** a is above c and pushes it: same side of the items table, or a is the table and c is below it. */
+  const pushes = (a: TemplateBlock, c: TemplateBlock) => (a === items ? below(c) : c !== items && below(a) === below(c) && a.y + a.h <= c.y + 0.5) || (c === items && !below(a) && a.y + a.h <= items.y + 0.5);
+  const flowing = t.blocks.filter((b) => !isFixed(b)).sort((a, b) => a.y - b.y || a.x - b.x);
+  const done: TemplateBlock[] = [];
+  for (const b of flowing) {
+    // Start: the designed spot, moved by the blocks directly above it (keeping the designed gap).
+    // A block above another block above b is reached through that one, so totals, not the table, decide where the payment terms start.
+    const zone = below(b);
+    const preds = done.filter((a) => pushes(a, b));
+    const direct = preds.filter((a) => !preds.some((c) => c !== a && pushes(a, c)));
+    let pos: { page: number; y: number } | null = null;
+    for (const a of direct) {
+      const e = ends.get(a.id)!;
+      const cand = { page: e.page, y: e.y + Math.max(0, b.y - (a.y + a.h)) };
+      if (!pos || later(cand, pos)) pos = cand;
+    }
+    pos ??= { page: 0, y: b.y };
+    // Above the table nothing moves up.
+    if (!zone && pos.page === 0 && pos.y < b.y) pos = { page: 0, y: b.y };
+    if (hidden(b)) { ends.set(b.id, pos); done.push(b); continue; } // takes no room
+
+    if (b.type === 'items') {
+      const headerH = itemsHeaderHeight(b);
+      const rowHs = ctx.items.map((it) => m.itemRowHeight(b, it));
+      const firstH = headerH + (rowHs[0] ?? itemsRowMinHeight(b));
+      if (pos.y + firstH > limitFor(b, pos.page, pos.y) && !atPageTop(pos.page, pos.y)) pos = { page: pos.page + 1, y: pageTop };
+      add({ kind: 'header', block: b, page: pos.page, y: pos.y, h: headerH });
+      let y = pos.y + headerH, page = pos.page;
+      rowHs.forEach((rh, index) => {
+        if (y + rh > bottomLimit + EPS && !(page > 0 && y <= pageTop + headerH + EPS)) {
+          page += 1;
+          add({ kind: 'header', block: b, page, y: pageTop, h: headerH });
+          y = pageTop + headerH;
+        }
+        add({ kind: 'row', block: b, page, y, h: rh, index });
+        y += rh;
+      });
+      if (!rowHs.length) { add({ kind: 'empty', block: b, page, y, h: itemsRowMinHeight(b) }); y += itemsRowMinHeight(b); }
+      ends.set(b.id, { page, y });
+      lastPage = Math.max(lastPage, page);
+    } else if (b.type === 'text') {
+      const ti = textInfo(b);
+      let { page, y } = pos;
+      if (b.autoHeight === false || y + ti.h <= limitFor(b, page, y) + EPS || !ti.lines.length) {
+        if (y + ti.h > limitFor(b, page, y) + EPS && !atPageTop(page, y)) { page += 1; y = pageTop; }
+        add({ kind: 'text', block: b, page, y, h: ti.h, lines: ti.lines, lineHeight: ti.lh });
+        y += ti.h;
+      } else {
+        // Split between lines; keep at least two lines together on a page.
+        let rest = ti.lines, first = true;
+        for (;;) {
+          const lim = limitFor(b, page, y);
+          const fit = Math.floor((lim - y - ti.pad * 2 + EPS) / ti.lh);
+          if (fit >= rest.length) {
+            const h = first ? Math.max(b.h, ti.pad * 2 + rest.length * ti.lh) : ti.pad * 2 + rest.length * ti.lh;
+            add({ kind: 'text', block: b, page, y, h, lines: rest, lineHeight: ti.lh });
+            y += h;
+            break;
+          }
+          const take = fit >= Math.min(2, rest.length) ? fit : atPageTop(page, y) ? Math.max(1, fit) : 0;
+          if (take > 0) {
+            const h = ti.pad * 2 + take * ti.lh;
+            add({ kind: 'text', block: b, page, y, h, lines: rest.slice(0, take), lineHeight: ti.lh });
+            rest = rest.slice(take);
+            first = false;
+          }
+          page += 1; y = pageTop;
+        }
+      }
+      ends.set(b.id, { page, y });
+      lastPage = Math.max(lastPage, page);
+    } else {
+      const h = fixedHeight(b);
+      let { page, y } = pos;
+      if (y + h > limitFor(b, page, y) + EPS && !atPageTop(page, y)) { page += 1; y = pageTop; }
+      add({ kind: 'block', block: b, page, y, h });
+      ends.set(b.id, { page, y: y + h });
+      lastPage = Math.max(lastPage, page);
+    }
+    done.push(b);
+  }
+
+  for (const b of t.blocks) {
+    if (!isFixed(b) || b.type === 'items' || hidden(b)) continue;
+    const page = below(b) ? lastPage : 0;
+    if (b.type === 'text') { const ti = textInfo(b); add({ kind: 'text', block: b, page, y: b.y, h: ti.h, lines: ti.lines, lineHeight: ti.lh }); }
+    else add({ kind: 'block', block: b, page, y: b.y, h: fixedHeight(b) });
+  }
+
+  return { pages: lastPage + 1, placed: t.blocks.flatMap((b) => segs.get(b.id) ?? []) };
+}
+
+/** Rough metrics (no font files) for tests and quick estimates. */
+export const APPROX_MEASURER: LayoutMeasurer = {
+  textWidth: (b, s) => s.length * b.fontSize * 0.5 + (b.letterSpacing ?? 0) * Math.max(0, s.length - 1),
+  lineHeight: (b) => b.fontSize * LINE_HEIGHT,
+  itemRowHeight: (b) => itemsRowMinHeight(b),
+};
+
+/** Texts of the earlier built-in template, upgraded in saved templates as long as the admin has not changed them. */
+const LEGACY_TEXT_UPGRADES: Record<string, string> = {
+  '{{client.name}}\n{{client.address}}\nTIN {{client.tin}}': DEFAULT_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'billTo')!.type === 'text' ? (DEFAULT_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'billTo') as TextBlock).text : '',
+  '{{company.tagline}}\n{{company.address}}\n{{company.phone}}  {{company.email}}\n{{company.website}}\nTIN {{company.tin}}\nVAT {{company.vat}}': (DEFAULT_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'companyInfo') as TextBlock).text,
+};
+const LEGACY_SHOW_IF: Record<string, string> = { 'PAYMENT TERMS': 'invoice.paymentTerms', '{{invoice.paymentTerms}}': 'invoice.paymentTerms', 'BANK DETAILS': 'bank.account', '{{invoice.notes}}': 'invoice.notes' };
+
+/** Brings a saved template up to date without touching anything the admin changed. */
+export function upgradeInvoiceTemplate(t: InvoiceTemplate): InvoiceTemplate {
+  return {
+    ...t,
+    blocks: t.blocks.map((b) => {
+      if (b.type !== 'text') return b;
+      const text = LEGACY_TEXT_UPGRADES[b.text] ?? b.text;
+      const showIf = b.showIf ?? LEGACY_SHOW_IF[b.text.trim()];
+      return text === b.text && showIf === b.showIf ? b : { ...b, text, ...(showIf ? { showIf } : {}) };
+    }),
+  };
+}

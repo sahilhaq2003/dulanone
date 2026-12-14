@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Plus, Trash2, FileDown, Link2 } from 'lucide-react';
-import { get, post, download, newRequestKey, Paged } from '@/lib/api';
+import { Plus, Trash2, FileDown, Link2, Eye, Pencil, Send } from 'lucide-react';
+import { api, get, post, put, download, newRequestKey, Paged } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { Badge, Button, Card, Confirm, DataTable, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SearchableSelect, Select, Skeleton, TabsBar, TabPanel, Textarea, statusTone } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
@@ -77,36 +77,142 @@ export function InvoicesPage() {
   return <div><PageHeader title="Invoices" actions={can('finance.invoices.manage') && <Button onClick={() => nav('/finance/invoices/new')}><Plus className="h-4 w-4" />New invoice</Button>} /><ResourceListPage resourceKey="invoices" embedded /></div>;
 }
 
+type Billing = { name: string; registrationNo: string; address: string; contactName: string; contactDesignation: string; phone: string; phone2: string; email: string; reference: string; tin: string; vat: string };
+const BILLING_FIELDS: { key: keyof Billing; label: string; multiline?: boolean }[] = [
+  { key: 'name', label: 'Company name' }, { key: 'registrationNo', label: 'Registration no.' }, { key: 'address', label: 'Billing address', multiline: true },
+  { key: 'contactName', label: 'Contact person' }, { key: 'contactDesignation', label: 'Designation' }, { key: 'phone', label: 'Primary telephone' }, { key: 'phone2', label: 'Secondary telephone' },
+  { key: 'email', label: 'Email' }, { key: 'reference', label: 'Client reference no.' }, { key: 'tin', label: 'TIN' }, { key: 'vat', label: 'VAT no.' },
+];
+
+/** Bill To: filled from the client profile and the chosen billing contact; any field can be overridden for this invoice. */
+function BillToPanel({ clientId, contactId, setContactId, overrides, setOverrides }: { clientId: number; contactId: number | null; setContactId: (id: number | null) => void; overrides: Partial<Billing>; setOverrides: (o: Partial<Billing>) => void }) {
+  const q = useQuery({ queryKey: ['client-billing', clientId, contactId], queryFn: () => get<{ data: { billing: Billing & { contactId: number | null }; contacts: { id: number; name: string; role: string | null; isPrimary: boolean; isBilling: boolean }[] } }>(`/finance/clients/${clientId}/billing`, { contactId: contactId ?? undefined }) });
+  const [editing, setEditing] = useState(false);
+  if (q.isError) return <ErrorState error={q.error} />;
+  if (!q.data) return <Skeleton className="h-28" />;
+  const { billing, contacts } = q.data.data;
+  const value = (k: keyof Billing) => overrides[k] ?? billing[k] ?? '';
+  const shown = BILLING_FIELDS.filter((f) => value(f.key).trim());
+  return (
+    <div className="rounded-lg border border-border p-3">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <p className="text-xs font-semibold uppercase tracking-wide text-subtle">Bill to</p>
+        {contacts.length > 0 && (
+          <Select className="ml-auto h-8 w-auto text-xs" aria-label="Billing contact" value={contactId ?? billing.contactId ?? ''} onChange={(e) => setContactId(e.target.value ? Number(e.target.value) : null)}>
+            {contacts.map((c) => <option key={c.id} value={c.id}>{c.name}{c.role ? ` · ${c.role}` : ''}{c.isBilling ? ' (billing)' : c.isPrimary ? ' (primary)' : ''}</option>)}
+          </Select>
+        )}
+        <Button variant="ghost" size="sm" className={contacts.length ? '' : 'ml-auto'} onClick={() => setEditing((v) => !v)}>{editing ? 'Done' : 'Edit for this invoice'}</Button>
+      </div>
+      {editing ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {BILLING_FIELDS.map((f) => (
+            <div key={f.key} className={f.multiline ? 'sm:col-span-2' : ''}>
+              <Field label={f.label} help={overrides[f.key] !== undefined ? 'Changed for this invoice only' : undefined}>
+                {f.multiline
+                  ? <Textarea rows={3} value={value(f.key)} onChange={(e) => setOverrides({ ...overrides, [f.key]: e.target.value })} />
+                  : <Input value={value(f.key)} onChange={(e) => setOverrides({ ...overrides, [f.key]: e.target.value })} />}
+              </Field>
+            </div>
+          ))}
+          {Object.keys(overrides).length > 0 && <div className="sm:col-span-2"><Button variant="outline" size="sm" onClick={() => setOverrides({})}>Use the client profile again</Button></div>}
+        </div>
+      ) : (
+        <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[150px_1fr]">
+          {shown.map((f) => <div key={f.key} className="contents"><dt className="text-subtle">{f.label}</dt><dd className="whitespace-pre-line break-words">{value(f.key)}{overrides[f.key] !== undefined && <span className="ml-1 text-[11px] text-warning">(edited)</span>}</dd></div>)}
+          {!shown.length && <p className="text-sm text-subtle">No billing details on the client profile yet.</p>}
+        </dl>
+      )}
+      <p className="mt-2 text-[11px] text-subtle">Empty fields are left off the invoice. The details are saved with the invoice when it is issued, so later profile changes do not alter it.</p>
+    </div>
+  );
+}
+
+const blankForm = () => ({ clientId: null as number | null, projectId: null as number | null, billingItemId: null as number | null, issueDate: today(), dueDate: addDays(today(), 7), description: '', paymentTerms: '', servicePeriod: '', projectRef: '', currency: 'LKR', fxRate: '1', discount: '0', revenueAccount: '' });
+
+/** New invoice, or edit a Draft / Pro Forma (route /finance/invoices/:id/edit). */
 export function NewInvoicePage() {
   const nav = useNavigate();
+  const { id } = useParams();
+  const editId = id ? Number(id) : null;
   const [sp] = useSearchParams();
-  const [f, setF] = useState({ clientId: sp.get('clientId') ? Number(sp.get('clientId')) : null as number | null, projectId: null as number | null, billingItemId: sp.get('billingItemId') ? Number(sp.get('billingItemId')) : null, issueDate: today(), dueDate: addDays(today(), 7), description: '', paymentTerms: '', servicePeriod: '', projectRef: '', currency: 'LKR', fxRate: '1', discount: '0', revenueAccount: '' });
-  const [items, setItems] = useState<LineItem[]>([{ description: '', quantity: '1', unitPrice: '', discount: '0' }]);
+  const [f, setF] = useState(() => ({ ...blankForm(), clientId: sp.get('clientId') ? Number(sp.get('clientId')) : null, billingItemId: sp.get('billingItemId') ? Number(sp.get('billingItemId')) : null }));
+  const [items, setItems] = useState<LineItem[]>([{ description: '', quantity: '1', unitPrice: '', discount: '0', kind: 'service' }]);
+  const [contactId, setContactId] = useState<number | null>(null);
+  const [overrides, setOverrides] = useState<Partial<Billing>>({});
   const [key] = useState(newRequestKey);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(!editId);
+  const existing = useQuery({ queryKey: ['invoice', String(editId)], enabled: !!editId, queryFn: () => get<{ data: any }>(`/finance/invoices/${editId}`) });
+  useEffect(() => {
+    const inv = existing.data?.data;
+    if (!inv || loaded) return;
+    const d = inv.details?.draft;
+    if (d) {
+      setF({ ...blankForm(), ...d, projectId: d.projectId ?? null, billingItemId: d.billingItemId ?? null, revenueAccount: d.revenueAccount ?? '', paymentTerms: d.paymentTerms ?? '', servicePeriod: d.servicePeriod ?? '', projectRef: d.projectRef ?? '' });
+      setItems(d.items.map((i: any) => ({ ...i, taxRate: i.taxRate ?? '', accountCode: i.accountCode ?? null })));
+      setContactId(d.contactId ?? null);
+      setOverrides(d.billing ?? {});
+    }
+    setLoaded(true);
+  }, [existing.data, loaded]);
+  const status = existing.data?.data?.status as string | undefined;
+  if (editId && existing.isError) return <ErrorState error={existing.error} />;
+  if (editId && (!loaded || !existing.data)) return <Skeleton className="h-96" />;
+  if (editId && status && status !== 'DRAFT' && status !== 'PRO_FORMA') return <EmptyState title="Issued invoices cannot be edited" body="Void the invoice and issue a new one." />;
+
+  const payload = (mode: 'DRAFT' | 'PRO_FORMA' | 'ISSUED') => ({
+    ...f, mode, revenueAccount: f.revenueAccount || undefined, projectId: f.projectId ?? undefined, billingItemId: f.billingItemId ?? undefined,
+    items: items.map((i) => ({ ...i, taxRate: i.taxRate || undefined, kind: i.kind ?? 'service', accountCode: i.kind === 'ad_funds' ? null : i.accountCode || null })),
+    contactId: contactId ?? undefined, billing: Object.keys(overrides).length ? overrides : undefined, requestKey: key,
+  });
+  const run = async (label: string, fn: () => Promise<void>) => { setBusy(label); try { await fn(); } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); } };
+  const preview = () => run('preview', async () => {
+    const res = await api<Response>('/finance/invoices/preview-pdf', { method: 'POST', body: payload(status === 'PRO_FORMA' ? 'PRO_FORMA' : editId ? 'DRAFT' : 'ISSUED'), raw: true });
+    const url = URL.createObjectURL(await res.blob());
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  });
+  const save = (mode: 'DRAFT' | 'PRO_FORMA') => run(mode, async () => {
+    const r = editId ? await put<{ data: { id: number; number: string } }>(`/finance/invoices/${editId}`, payload(mode)) : await post<{ data: { id: number; number: string } }>('/finance/invoices', payload(mode));
+    toast.success(`${mode === 'DRAFT' ? 'Draft' : 'Pro forma'} ${r.data.number} saved. Nothing was posted to the ledger.`);
+    nav(`/finance/invoices/${r.data.id}`);
+  });
+  const issue = () => run('issue', async () => {
+    if (!window.confirm('Issue this invoice? It gets the next invoice number and is posted to the ledger. It can then only be voided, not edited.')) return;
+    let invId = editId;
+    if (editId) { await put(`/finance/invoices/${editId}`, payload(status === 'PRO_FORMA' ? 'PRO_FORMA' : 'DRAFT')); await post(`/finance/invoices/${editId}/issue`, { requestKey: key }); }
+    else invId = (await post<{ data: { id: number } }>('/finance/invoices', payload('ISSUED'))).data.id;
+    toast.success('Invoice issued and posted');
+    nav(`/finance/invoices/${invId}`);
+  });
+  const ready = !!f.clientId && f.description.trim().length >= 3 && items.every((i) => i.description.trim() && Number(i.unitPrice) >= 0 && i.unitPrice !== '');
   return (
-    <div className="max-w-4xl space-y-4">
-      <PageHeader title="New invoice" breadcrumbs={<Link to="/finance/invoices" className="text-xs text-subtle hover:underline">Invoices</Link>} />
+    <div className="max-w-5xl space-y-4">
+      <PageHeader title={editId ? `Edit ${existing.data?.data?.number ?? 'invoice'}` : 'New invoice'} description={editId ? (status === 'PRO_FORMA' ? 'Pro forma invoice · not posted' : 'Draft · not posted') : undefined} breadcrumbs={<Link to="/finance/invoices" className="text-xs text-subtle hover:underline">Invoices</Link>} />
       <Card>
         <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Client" required><RefSelect resource="clients" value={f.clientId} onChange={(v) => setF({ ...f, clientId: v })} /></Field>
+          <Field label="Client" required><RefSelect resource="clients" value={f.clientId} onChange={(v) => { setF({ ...f, clientId: v, projectId: null }); setContactId(null); setOverrides({}); }} /></Field>
           <Field label="Project"><RefSelect resource="projects" value={f.projectId} onChange={(v) => setF({ ...f, projectId: v })} /></Field>
-          <Field label="Revenue account"><AccountSelect type="INCOME" value={f.revenueAccount} onChange={(v) => setF({ ...f, revenueAccount: v })} /></Field>
+          <Field label="Default revenue account" help="Used for service lines without their own account"><AccountSelect type="INCOME" value={f.revenueAccount} onChange={(v) => setF({ ...f, revenueAccount: v })} /></Field>
           <Field label="Issue date"><Input type="date" value={f.issueDate} onChange={(e) => setF({ ...f, issueDate: e.target.value })} /></Field>
           <Field label="Due date"><Input type="date" value={f.dueDate} onChange={(e) => setF({ ...f, dueDate: e.target.value })} /></Field>
           <Field label="Currency / rate" help="LKR per unit of foreign currency"><div className="flex gap-1"><Input value={f.currency} maxLength={3} onChange={(e) => setF({ ...f, currency: e.target.value.toUpperCase(), fxRate: e.target.value.toUpperCase() === 'LKR' ? '1' : f.fxRate })} className="w-20" /><Input value={f.fxRate} disabled={f.currency === 'LKR'} onChange={(e) => setF({ ...f, fxRate: e.target.value })} /></div></Field>
+          {f.clientId && <div className="sm:col-span-3"><BillToPanel clientId={f.clientId} contactId={contactId} setContactId={(c) => { setContactId(c); }} overrides={overrides} setOverrides={setOverrides} /></div>}
           <div className="sm:col-span-3"><Field label="Description" required><Input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field></div>
           <Field label="Service period"><Input value={f.servicePeriod} onChange={(e) => setF({ ...f, servicePeriod: e.target.value })} /></Field>
           <Field label="Agreement / project ref"><Input value={f.projectRef} onChange={(e) => setF({ ...f, projectRef: e.target.value })} /></Field>
           <Field label="Overall discount"><Input inputMode="decimal" value={f.discount} onChange={(e) => setF({ ...f, discount: e.target.value })} /></Field>
         </div>
-        <div className="mt-4"><LineItemsEditor items={items} onChange={setItems} /></div>
-        <div className="mt-3"><Field label="Payment terms"><Textarea value={f.paymentTerms} onChange={(e) => setF({ ...f, paymentTerms: e.target.value })} /></Field></div>
-        <div className="mt-4 flex justify-end"><Button loading={busy} onClick={async () => {
-          setBusy(true);
-          try { const r = await post<{ data: { id: number } }>('/finance/invoices', { ...f, revenueAccount: f.revenueAccount || undefined, projectId: f.projectId ?? undefined, billingItemId: f.billingItemId ?? undefined, items: items.map((i) => ({ ...i, taxRate: i.taxRate || undefined })), requestKey: key }); toast.success('Invoice issued and posted'); nav(`/finance/invoices/${r.data.id}`); }
-          catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
-        }}>Issue invoice</Button></div>
+        <div className="mt-4"><LineItemsEditor items={items} onChange={setItems} allocation={{ defaultAccountLabel: f.revenueAccount ? `default revenue account ${f.revenueAccount}` : 'the default revenue account' }} /></div>
+        <div className="mt-3"><Field label="Payment terms" help="Several paragraphs are fine: the PDF grows the section and moves bank details down."><Textarea rows={4} value={f.paymentTerms} onChange={(e) => setF({ ...f, paymentTerms: e.target.value })} /></Field></div>
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+          <p className="mr-auto text-xs text-subtle">Drafts and pro formas are not posted to the ledger and keep the invoice number sequence untouched until issued.</p>
+          <Button variant="ghost" loading={busy === 'preview'} disabled={!ready || !!busy} onClick={preview}><Eye className="h-4 w-4" />Preview PDF</Button>
+          <Button variant="outline" loading={busy === 'DRAFT'} disabled={!ready || !!busy} onClick={() => save('DRAFT')}>Save draft</Button>
+          <Button variant="outline" loading={busy === 'PRO_FORMA'} disabled={!ready || !!busy} onClick={() => save('PRO_FORMA')}>Save as pro forma</Button>
+          <Button loading={busy === 'issue'} disabled={!ready || !!busy} onClick={issue}>Issue invoice</Button>
+        </div>
       </Card>
     </div>
   );
@@ -115,6 +221,7 @@ export function NewInvoicePage() {
 export function InvoiceDetail() {
   const { id } = useParams();
   const { can } = useAuth();
+  const nav = useNavigate();
   const q = useQuery({ queryKey: ['invoice', id], queryFn: () => get<{ data: any }>(`/finance/invoices/${id}`) });
   const [pay, setPay] = useState(false);
   const [voidOpen, setVoidOpen] = useState(false);
@@ -129,15 +236,19 @@ export function InvoiceDetail() {
     <div className="max-w-5xl space-y-4">
       <PageHeader title={`Invoice ${inv.number}`} description={<>{inv.client.name} · issued {fmtDate(inv.issueDate)} · due {fmtDate(inv.dueDate)} · <Badge tone={statusTone(inv.status)}>{inv.status}</Badge></>} breadcrumbs={<Link to="/finance/invoices" className="text-xs text-subtle hover:underline">Invoices</Link>}
         actions={<>
-          {inv.status === 'DRAFT' && <RecordDeleteButtons resource="invoices" record={inv} after="/finance/invoices" />}
+          {(inv.status === 'DRAFT' || inv.status === 'PRO_FORMA') && <RecordDeleteButtons resource="invoices" record={inv} after="/finance/invoices" />}
+          {can('finance.invoices.manage') && (inv.status === 'DRAFT' || inv.status === 'PRO_FORMA') && <Button variant="outline" onClick={() => nav(`/finance/invoices/${inv.id}/edit`)}><Pencil className="h-4 w-4" />Edit</Button>}
+          {can('finance.invoices.manage') && (inv.status === 'DRAFT' || inv.status === 'PRO_FORMA') && <Button onClick={async () => { if (!window.confirm('Issue this invoice? It gets the next invoice number and is posted to the ledger.')) return; try { const x = await post<{ data: { number: string } }>(`/finance/invoices/${inv.id}/issue`, { requestKey: key }); setKey(newRequestKey()); toast.success(`Issued as ${x.data.number}`); q.refetch(); } catch (e) { toast.error((e as Error).message); } }}><Send className="h-4 w-4" />Issue invoice</Button>}
           <Button variant="outline" onClick={() => download(`/finance/invoices/${inv.id}/pdf`, undefined, true)}><FileDown className="h-4 w-4" />PDF</Button>
-          {can('finance.invoices.manage') && inv.status !== 'VOID' && <Button variant="outline" onClick={async () => { const x = await post<{ data: { url: string } }>(`/finance/invoices/${inv.id}/link`); setLink(x.data.url); }}><Link2 className="h-4 w-4" />Payment link</Button>}
+          {can('finance.invoices.manage') && ['ISSUED', 'PARTIAL', 'PAID'].includes(inv.status) && <Button variant="outline" onClick={async () => { const x = await post<{ data: { url: string } }>(`/finance/invoices/${inv.id}/link`); setLink(x.data.url); }}><Link2 className="h-4 w-4" />Payment link</Button>}
           {can('finance.receipts.manage') && ['ISSUED', 'PARTIAL'].includes(inv.status) && <Button onClick={() => { setR({ ...r, amount: inv.balance }); setPay(true); }}>Record payment</Button>}
-          {can('finance.invoices.manage') && inv.status !== 'VOID' && <Button variant="outline" className="text-danger" onClick={() => setVoidOpen(true)}>Void</Button>}
+          {can('finance.invoices.manage') && ['ISSUED', 'PARTIAL', 'PAID'].includes(inv.status) && <Button variant="outline" className="text-danger" onClick={() => setVoidOpen(true)}>Void</Button>}
         </>} />
       {link && <Card><p className="text-sm">Share this link with the client (valid 30 days): <code className="break-all">{link}</code></p></Card>}
       <div className="grid gap-3 sm:grid-cols-4"><Kpi label="Total" value={money(inv.total)} /><Kpi label="Paid" value={money(inv.paid)} tone="success" /><Kpi label="Balance" value={money(inv.balance)} tone={Number(inv.balance) > 0 ? 'warning' : undefined} /><Kpi label="VAT" value={money(inv.taxAmount)} /></div>
-      <DataTable rows={inv.items} columns={[{ key: 'description', header: 'Description' }, { key: 'quantity', header: 'Qty', align: 'right', cell: (i) => Number(i.quantity) }, { key: 'unitPrice', header: 'Unit price', align: 'right', cell: (i) => money(i.unitPrice) }, { key: 'discount', header: 'Discount', align: 'right', cell: (i) => money(i.discount) }, { key: 'lineTotal', header: 'Total', align: 'right', cell: (i) => money(i.lineTotal) }]} />
+      {(inv.status === 'DRAFT' || inv.status === 'PRO_FORMA') && <Card><p className="text-sm text-warning">{inv.status === 'DRAFT' ? 'Draft' : 'Pro forma'} — not posted to the ledger. Payments can be recorded after it is issued.</p></Card>}
+      <InvoiceBillTo inv={inv} canEdit={can('finance.invoices.manage') && inv.status !== 'VOID'} onSaved={() => q.refetch()} />
+      <DataTable rows={inv.items} columns={[{ key: 'description', header: 'Description' }, { key: 'account', header: 'Account', cell: (i) => i.kind === 'ad_funds' ? <Badge tone="info">Client ad funds</Badge> : (i.accountCode ?? '') }, { key: 'quantity', header: 'Qty', align: 'right', cell: (i) => Number(i.quantity) }, { key: 'unitPrice', header: 'Unit price', align: 'right', cell: (i) => money(i.unitPrice) }, { key: 'discount', header: 'Discount', align: 'right', cell: (i) => money(i.discount) }, { key: 'lineTotal', header: 'Total', align: 'right', cell: (i) => money(i.lineTotal) }]} />
       <Card title="Receipts"><DataTable rows={inv.receipts} columns={[{ key: 'receivedDate', header: 'Date', cell: (x) => fmtDate(x.receivedDate) }, { key: 'amount', header: 'Amount', align: 'right', cell: (x) => money(x.amount) }, { key: 'reference', header: 'Reference', cell: (x) => x.reference ?? '' }, { key: 'void', header: '', cell: (x) => x.voidJournalId ? <Badge tone="danger">Voided</Badge> : can('finance.receipts.manage') && <VoidReceipt id={x.id} onDone={() => q.refetch()} /> }]} empty={<EmptyState title="No payments recorded" />} /></Card>
       {inv.submissions.length > 0 && <Card title="Client payment confirmations"><DataTable rows={inv.submissions} columns={[{ key: 'createdAt', header: 'Received', cell: (s) => fmtDate(s.createdAt) }, { key: 'payer', header: 'Payer' }, { key: 'amount', header: 'Amount', align: 'right', cell: (s) => money(s.amount) }, { key: 'reference', header: 'Reference' }, { key: 'status', header: 'Status', cell: (s) => <Badge tone={statusTone(s.status)}>{s.status}</Badge> }, { key: 'a', header: '', cell: (s) => s.status === 'Pending' && can('finance.receipts.manage') && <Button size="sm" onClick={() => setReview({ ...s, bankAccount: '', key: newRequestKey(), note: '' })}>Review</Button> }]} /></Card>}
       <Card title="Attachments"><FilesPanel entityType="invoice" entityId={inv.id} /></Card>
@@ -151,6 +262,27 @@ export function InvoiceDetail() {
     </div>
   );
 }
+/** Bill To snapshot on the invoice, with an explicit (audited) way to change it. */
+function InvoiceBillTo({ inv, canEdit, onSaved }: { inv: any; canEdit: boolean; onSaved: () => void }) {
+  const snap = (inv.details?.clientSnapshot ?? {}) as Partial<Billing>;
+  const [open, setOpen] = useState(false);
+  const [vals, setVals] = useState<Partial<Billing>>({});
+  const issued = !['DRAFT', 'PRO_FORMA'].includes(inv.status);
+  const shown = BILLING_FIELDS.filter((f) => String(snap[f.key] ?? '').trim());
+  return (
+    <Card title="Bill to" actions={canEdit && <><Button size="sm" variant="ghost" onClick={() => { setVals(Object.fromEntries(BILLING_FIELDS.map((f) => [f.key, String(snap[f.key] ?? '')]))); setOpen(true); }}>Edit</Button>{issued && <Button size="sm" variant="ghost" onClick={async () => { if (!window.confirm('Replace the billing details on this issued invoice with the client\'s current profile? Amounts and the ledger are not changed.')) return; try { await post(`/finance/invoices/${inv.id}/billing`, { refreshFromClient: true }); toast.success('Billing details updated from the client profile'); onSaved(); } catch (e) { toast.error((e as Error).message); } }}>Refresh from client</Button>}</>}>
+      <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[150px_1fr]">
+        {shown.map((f) => <div key={f.key} className="contents"><dt className="text-subtle">{f.label}</dt><dd className="whitespace-pre-line break-words">{String(snap[f.key])}</dd></div>)}
+        {!shown.length && <p className="text-sm text-subtle">{inv.client?.name}</p>}
+      </dl>
+      {issued && <p className="mt-2 text-[11px] text-subtle">Saved when the invoice was issued. Client profile changes do not alter it.</p>}
+      <Modal open={open} onOpenChange={setOpen} wide title="Billing details on this invoice" description="Only the Bill To section of this invoice changes. The change is recorded in the audit log." footer={<Button onClick={async () => { try { await post(`/finance/invoices/${inv.id}/billing`, { billing: vals }); toast.success('Billing details saved'); setOpen(false); onSaved(); } catch (e) { toast.error((e as Error).message); } }}>Save</Button>}>
+        <div className="grid gap-2 sm:grid-cols-2">{BILLING_FIELDS.map((f) => <div key={f.key} className={f.multiline ? 'sm:col-span-2' : ''}><Field label={f.label}>{f.multiline ? <Textarea rows={3} value={vals[f.key] ?? ''} onChange={(e) => setVals({ ...vals, [f.key]: e.target.value })} /> : <Input value={vals[f.key] ?? ''} onChange={(e) => setVals({ ...vals, [f.key]: e.target.value })} />}</Field></div>)}</div>
+      </Modal>
+    </Card>
+  );
+}
+
 function VoidReceipt({ id, onDone }: { id: number; onDone: () => void }) {
   const [open, setOpen] = useState(false);
   return <><Button size="sm" variant="ghost" onClick={() => setOpen(true)}>Void</Button><Confirm open={open} onOpenChange={setOpen} danger requireReason title="Void receipt?" body="A reversing journal is posted and the invoice balance is restored." onConfirm={async (reason) => { await post(`/finance/receipts/${id}/void`, { reason }); onDone(); }} /></>;

@@ -84,8 +84,9 @@ function ChequeCreate({ onDone }: Props) {
   );
 }
 
-export interface LineItem { description: string; quantity: string; unitPrice: string; discount: string; taxRate?: string; serviceId?: number | null }
-export function LineItemsEditor({ items, onChange }: { items: LineItem[]; onChange: (i: LineItem[]) => void }) {
+export interface LineItem { description: string; quantity: string; unitPrice: string; discount: string; taxRate?: string; serviceId?: number | null; kind?: 'service' | 'ad_funds'; accountCode?: string | null }
+/** Line editor. With `allocation`, each line also chooses its ledger account (revenue account or client-funded advertising). */
+export function LineItemsEditor({ items, onChange, allocation }: { items: LineItem[]; onChange: (i: LineItem[]) => void; allocation?: { defaultAccountLabel: string } }) {
   const set = (i: number, patch: Partial<LineItem>) => onChange(items.map((x, k) => (k === i ? { ...x, ...patch } : x)));
   const total = items.reduce((a, l) => a + Math.max(0, Number(l.quantity || 0) * Number(l.unitPrice || 0) - Number(l.discount || 0)), 0);
   return (
@@ -98,6 +99,20 @@ export function LineItemsEditor({ items, onChange }: { items: LineItem[]; onChan
           <Input className="col-span-3 sm:col-span-2" placeholder="Discount" aria-label="Discount" inputMode="decimal" value={l.discount} onChange={(e) => set(i, { discount: e.target.value })} />
           <Input className="col-span-2 sm:col-span-1" placeholder="VAT %" aria-label="VAT %" value={l.taxRate ?? ''} onChange={(e) => set(i, { taxRate: e.target.value })} />
           <Button type="button" variant="ghost" size="icon" className="col-span-12 sm:col-span-1" aria-label="Remove line" onClick={() => onChange(items.filter((_, k) => k !== i))} disabled={items.length === 1}><Trash2 className="h-4 w-4" /></Button>
+          {allocation && (
+            <div className="col-span-12 -mt-1 mb-1 grid grid-cols-12 gap-2 border-b border-border/60 pb-2">
+              <Select className="col-span-12 sm:col-span-5" aria-label="Line type" value={l.kind ?? 'service'} onChange={(e) => set(i, { kind: e.target.value as LineItem['kind'], accountCode: e.target.value === 'ad_funds' ? null : l.accountCode })}>
+                <option value="service">Service revenue</option>
+                <option value="ad_funds">Client-funded advertising (held for ad spend, not revenue)</option>
+              </Select>
+              <div className="col-span-12 sm:col-span-7">
+                {(l.kind ?? 'service') === 'service'
+                  ? <AccountSelect type="INCOME" value={l.accountCode ?? ''} onChange={(v) => set(i, { accountCode: v || null })} />
+                  : <p className="pt-2 text-xs text-subtle">Posted to the client advertising funds liability account.</p>}
+                {(l.kind ?? 'service') === 'service' && !l.accountCode && <p className="mt-0.5 text-[11px] text-subtle">Empty: {allocation.defaultAccountLabel}</p>}
+              </div>
+            </div>
+          )}
         </div>
       ))}
       <div className="flex items-center justify-between">

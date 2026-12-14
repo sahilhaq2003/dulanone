@@ -122,8 +122,10 @@ adminRouter.delete('/admin/invoice-template', requirePermission('admin.settings'
   res.json({ data: DEFAULT_INVOICE_TEMPLATE, isDefault: true });
 }));
 /** Recent invoices to preview the template with. */
-adminRouter.get('/admin/invoice-template/invoices', requirePermission('admin.settings'), route(async (_req, res) => {
-  const rows = await prisma.invoice.findMany({ orderBy: { id: 'desc' }, take: 25, select: { id: true, number: true, total: true, client: { select: { name: true } }, _count: { select: { items: true } } } });
+adminRouter.get('/admin/invoice-template/invoices', requirePermission('admin.settings'), route(async (req, res) => {
+  const { q } = z.object({ q: z.string().trim().max(100).optional() }).parse(req.query);
+  const where = q ? { OR: [{ number: { contains: q } }, { client: { name: { contains: q } } }] } : {};
+  const rows = await prisma.invoice.findMany({ where, orderBy: { id: 'desc' }, take: 25, select: { id: true, number: true, total: true, client: { select: { name: true } }, _count: { select: { items: true } } } });
   res.json({ data: rows.map((r) => ({ id: r.id, number: r.number, total: String(r.total), client: r.client?.name ?? '', items: r._count.items })) });
 }));
 /** The exact strings the PDF would print, so the canvas shows real data. */

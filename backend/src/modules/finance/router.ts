@@ -6,15 +6,16 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
-  calculateInvoice, invoicePosting, receiptPosting, invoiceStatus, outstanding, calculatePayroll, payrollPosting, trialBalance, profitAndLoss, allocate, toMinor, debit, credit, AccountType, REFERENCE_PREFIXES, convertToBase,
+  receiptPosting, invoiceStatus, outstanding, calculatePayroll, payrollPosting, trialBalance, profitAndLoss, allocate, toMinor, debit, credit, AccountType, REFERENCE_PREFIXES,
 } from '@dulan/domain';
 import { prisma, Tx, route, intParam, notFound, badRequest, conflict, forbidden, dec, toDec, dateOnly, ymd } from '../../lib/core.js';
-import { audit, notify, nextNumber, getSetting, setSetting, usersWithPermission } from '../../lib/services.js';
+import { audit, notify, nextNumber, getSetting, setSetting } from '../../lib/services.js';
 import { sha256, randomToken } from '../../lib/security.js';
 import { AuthUser, currentUser, can, assertCan, staffOnly, requirePermission } from '../../middleware/auth.js';
 import { postJournal, reverseJournal, accountMap, configuredAccounts, financeLock } from './ledger.js';
 import { createApproval, registerApprovalEffects } from '../approvals/service.js';
 import { renderInvoicePdf } from './pdf.js';
+import { invoiceSchema, issueInvoice, saveDraft, draftInput, previewInvoice, clientBilling, billingOverrideSchema } from './invoices.js';
 import { onInvoicePayment } from '../crm/serviceCycles.js';
 
 export const financeRouter = Router();
@@ -56,47 +57,7 @@ financeRouter.post('/finance/journals/:id/reverse', route(async (req, res) => {
 }));
 
 // ------------------------------------------------------------------ invoices
-const invoiceSchema = z.object({
-  clientId: z.number().int().positive(), projectId: z.number().int().positive().nullish(), milestoneId: z.number().int().positive().nullish(), subscriptionId: z.number().int().positive().nullish(), billingItemId: z.number().int().positive().nullish(),
-  issueDate: isoDate, dueDate: isoDate, description: z.string().trim().min(3).max(5000), currency: z.string().length(3).default('LKR'), fxRate: z.string().regex(/^\d{1,6}(\.\d{1,6})?$/).default('1'),
-  items: z.array(z.object({ description: z.string().trim().min(1).max(255), quantity: z.string().regex(/^\d{1,6}(\.\d{1,3})?$/), unitPrice: money, discount: money.default('0'), taxRate: z.string().regex(/^\d{1,2}(\.\d{1,2})?$/).optional(), serviceId: z.number().int().positive().nullish() })).min(1).max(100),
-  discount: money.default('0'), revenueAccount: z.string().max(20).optional(), paymentTerms: z.string().max(2000).optional(), servicePeriod: z.string().max(190).optional(), projectRef: z.string().max(120).optional(), requestKey: rk,
-});
-
-export async function issueInvoice(tx: Tx, u: AuthUser, b: z.infer<typeof invoiceSchema>) {
-  if (b.dueDate < b.issueDate) throw badRequest('Due date must be on or after the invoice date.');
-  const client = await tx.client.findUnique({ where: { id: b.clientId } });
-  if (!client) throw badRequest('Client not found.');
-  if (b.projectId) {
-    const p = await tx.project.findUnique({ where: { id: b.projectId } });
-    if (!p || p.clientId !== client.id) throw badRequest('Project belongs to a different client.');
-  }
-  if (b.items.some((i) => i.taxRate && Number(i.taxRate) > 0) && (await getSetting('tax.vatEnabled', '0')) !== '1') throw badRequest('VAT is disabled until the VAT registration is configured in settings.');
-  const t = calculateInvoice(b.items.map((i) => ({ ...i, discount: i.discount })), b.discount);
-  const baseNet = convertToBase(t.net, b.currency, b.fxRate);
-  const baseTax = convertToBase(t.tax, b.currency, b.fxRate);
-  const acc = await configuredAccounts();
-  const revenue = b.revenueAccount ?? acc.revenue;
-  const { refs } = await accountMap(tx);
-  if (refs.get(revenue)?.type !== 'INCOME') throw badRequest('Choose a revenue account.');
-  const number = await nextNumber(tx, 'invoice', REFERENCE_PREFIXES.invoice, Number(b.issueDate.slice(0, 4)));
-  const j = await postJournal(tx, { date: b.issueDate, description: `${number} — ${b.description}`.slice(0, 2000), reference: number, kind: 'invoice', lines: invoicePosting({ net: baseNet, tax: baseTax, revenueAccount: revenue, projectId: b.projectId ?? null, clientId: client.id }, acc), userId: u.id, clientId: client.id, currency: b.currency, originalAmount: t.total, fxRate: b.fxRate, requestKey: b.requestKey, sourceType: 'invoice' });
-  const bank = { beneficiary: await getSetting('invoice.bank.beneficiary', ''), bank: await getSetting('invoice.bank.name', ''), branch: await getSetting('invoice.bank.branch', ''), account: await getSetting('invoice.bank.account', ''), swift: await getSetting('invoice.bank.swift', '') };
-  const inv = await tx.invoice.create({
-    data: {
-      number, clientId: client.id, projectId: b.projectId ?? null, milestoneId: b.milestoneId ?? null, subscriptionId: b.subscriptionId ?? null, billingItemId: b.billingItemId ?? null,
-      issueDate: dateOnly(b.issueDate), dueDate: dateOnly(b.dueDate), description: b.description, currency: b.currency, fxRate: b.fxRate, originalAmount: toDec(t.total),
-      subtotal: toDec(baseNet + convertToBase(t.discount, b.currency, b.fxRate)), discount: toDec(convertToBase(t.discount, b.currency, b.fxRate)), taxAmount: toDec(baseTax), total: toDec(baseNet + baseTax),
-      status: 'ISSUED', journalId: j.id, paymentTerms: b.paymentTerms, servicePeriod: b.servicePeriod, projectRef: b.projectRef,
-      details: { clientSnapshot: { name: client.name, address: client.address, tin: client.tin, referenceNo: client.referenceNo }, bankSnapshot: bank },
-      items: { create: t.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: toDec(l.unitPrice), discount: toDec(l.discount ?? 0), taxRate: l.taxRate ?? '0', taxAmount: toDec(l.tax), lineTotal: toDec(l.total), serviceId: l.serviceId ?? null })) },
-    },
-  });
-  await tx.journal.update({ where: { id: j.id }, data: { sourceId: inv.id } });
-  await notify({ userIds: await usersWithPermission('finance.invoices.manage', tx), type: 'invoice.created', title: `Invoice ${number} issued`, body: `${client.name} — LKR ${inv.total}`, entityType: 'invoice', entityId: inv.id, link: `/finance/invoices/${inv.id}`, dedupeKey: `invoice-created-${inv.id}` }, tx);
-  return inv;
-}
-
+/** Create an invoice: mode ISSUED posts it now; DRAFT / PRO_FORMA saves it without posting. */
 financeRouter.post('/finance/invoices', route(async (req, res) => {
   const u = currentUser(req);
   assertCan(u, 'finance.invoices.manage');
@@ -107,9 +68,81 @@ financeRouter.post('/finance/invoices', route(async (req, res) => {
       if (!item) throw badRequest('Billing schedule item not found.');
       if (item.invoice) throw conflict(`This instalment is already invoiced (${item.invoice.number}).`);
     }
-    return issueInvoice(tx, u, b);
+    return b.mode === 'ISSUED' ? issueInvoice(tx, u, b) : saveDraft(tx, u, b);
   });
   res.status(201).json({ data: inv });
+}));
+
+/** Edit a Draft / Pro Forma (mode may switch between the two). */
+financeRouter.put('/finance/invoices/:id', route(async (req, res) => {
+  const u = currentUser(req);
+  assertCan(u, 'finance.invoices.manage');
+  const b = invoiceSchema.parse(req.body);
+  const inv = await prisma.$transaction((tx) => saveDraft(tx, u, { ...b, mode: b.mode === 'ISSUED' ? 'DRAFT' : b.mode }, intParam(req.params.id)));
+  res.json({ data: inv });
+}));
+
+/** Issue a saved Draft / Pro Forma: next invoice number, one journal, billing snapshot frozen. */
+financeRouter.post('/finance/invoices/:id/issue', route(async (req, res) => {
+  const u = currentUser(req);
+  assertCan(u, 'finance.invoices.manage');
+  const { requestKey } = z.object({ requestKey: rk }).parse(req.body);
+  const id = intParam(req.params.id);
+  const inv = await prisma.$transaction(async (tx) => {
+    const cur = await tx.invoice.findUnique({ where: { id } });
+    if (!cur) throw notFound();
+    if (cur.status !== 'DRAFT' && cur.status !== 'PRO_FORMA') throw conflict(`Invoice ${cur.number} is already issued.`);
+    return issueInvoice(tx, u, { ...draftInput(cur), mode: 'ISSUED', requestKey }, id);
+  });
+  res.json({ data: inv });
+}));
+
+/** PDF of an unsaved invoice form, before saving or issuing. */
+financeRouter.post('/finance/invoices/preview-pdf', route(async (req, res) => {
+  assertCan(currentUser(req), 'finance.invoices.manage');
+  const b = invoiceSchema.parse(req.body);
+  const inv = await prisma.$transaction((tx) => previewInvoice(tx, b));
+  const pdf = await renderInvoicePdf(inv);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', 'inline; filename="invoice-preview.pdf"');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(pdf);
+}));
+
+/** A client's billing details and contacts, to fill the invoice form's Bill To. */
+financeRouter.get('/finance/clients/:id/billing', route(async (req, res) => {
+  assertCan(currentUser(req), 'finance.invoices.manage');
+  const id = intParam(req.params.id);
+  const { contactId } = z.object({ contactId: z.coerce.number().int().positive().optional() }).parse(req.query);
+  const contacts = await prisma.clientContact.findMany({ where: { clientId: id }, select: { id: true, name: true, role: true, email: true, phone: true, phone2: true, isPrimary: true, isBilling: true }, orderBy: { id: 'asc' } });
+  const billing = await prisma.$transaction((tx) => clientBilling(tx, id, contactId));
+  res.json({ data: { billing, contacts } });
+}));
+
+/**
+ * Replace the Bill To snapshot of an invoice (choose another contact or correct a detail).
+ * Issued invoices never change by themselves when the client profile changes; this is the explicit, audited way.
+ */
+financeRouter.post('/finance/invoices/:id/billing', route(async (req, res) => {
+  const u = currentUser(req);
+  assertCan(u, 'finance.invoices.manage');
+  const b = z.object({ contactId: z.number().int().positive().nullish(), billing: billingOverrideSchema.optional(), refreshFromClient: z.boolean().default(false) }).parse(req.body);
+  const id = intParam(req.params.id);
+  const inv = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${id} FOR UPDATE`;
+    const cur = await tx.invoice.findUnique({ where: { id } });
+    if (!cur) throw notFound();
+    if (cur.status === 'VOID') throw conflict('Voided invoices cannot be changed.');
+    const details = (cur.details as Record<string, any> | null) ?? {};
+    const old = (details.clientSnapshot ?? {}) as Record<string, string>;
+    const keep: Record<string, string> = {};
+    if (!b.refreshFromClient) for (const k of Object.keys(billingOverrideSchema.shape)) if (k in old) keep[k] = String(old[k] ?? '');
+    const snapshot = await clientBilling(tx, cur.clientId, b.contactId ?? undefined, { ...(b.contactId ? {} : keep), ...b.billing });
+    const draft = details.draft ? { ...details.draft, contactId: b.contactId ?? details.draft.contactId ?? null, billing: { ...(details.draft.billing ?? {}), ...b.billing } } : undefined;
+    await audit(tx, u.id, 'invoice.billing_updated', 'invoice', id, { before: old, after: snapshot });
+    return tx.invoice.update({ where: { id }, data: { details: { ...details, clientSnapshot: snapshot, ...(draft ? { draft } : {}) } } });
+  });
+  res.json({ data: inv });
 }));
 
 async function invoiceWithBalance(id: number) {
@@ -127,6 +160,12 @@ financeRouter.get('/finance/invoices/:id', route(async (req, res) => {
 financeRouter.get('/finance/invoices/:id/pdf', route(async (req, res) => {
   assertCan(currentUser(req), 'finance.view');
   const inv = await invoiceWithBalance(intParam(req.params.id));
+  // Drafts and pro formas show the client's current details; issued invoices keep their frozen snapshot.
+  if (inv.status === 'DRAFT' || inv.status === 'PRO_FORMA') {
+    const d = ((inv.details as Record<string, any> | null) ?? {});
+    const snap = await prisma.$transaction((tx) => clientBilling(tx, inv.clientId, d.draft?.contactId ?? null, d.draft?.billing));
+    (inv as any).details = { ...d, clientSnapshot: snap };
+  }
   const pdf = await renderInvoicePdf(inv);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${inv.number}.pdf"`);
@@ -142,6 +181,7 @@ financeRouter.post('/finance/invoices/:id/void', route(async (req, res) => {
     await financeLock(tx);
     const inv = await tx.invoice.findUniqueOrThrow({ where: { id }, include: { receipts: true } });
     if (inv.status === 'VOID') throw conflict('Invoice already voided.');
+    if (inv.status === 'DRAFT' || inv.status === 'PRO_FORMA' || !inv.journalId) throw badRequest('Drafts and pro forma invoices are not posted; delete them instead of voiding.');
     if (inv.receipts.some((x) => !x.voidJournalId)) throw badRequest('Void the receipts on this invoice first.');
     const rev = await reverseJournal(tx, inv.journalId!, u.id, `Invoice ${inv.number} voided: ${reason}`);
     return tx.invoice.update({ where: { id }, data: { status: 'VOID', voidJournalId: rev.id, billingItemId: null } });
@@ -155,6 +195,7 @@ export async function recordReceipt(tx: Tx, u: AuthUser, invoiceId: number, b: {
   await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${invoiceId} FOR UPDATE`;
   const inv = await tx.invoice.findUnique({ where: { id: invoiceId }, include: { receipts: true } });
   if (!inv || inv.status === 'VOID') throw badRequest('Invoice not found or voided.');
+  if (inv.status === 'DRAFT' || inv.status === 'PRO_FORMA') throw badRequest('Issue this invoice before recording payments.');
   if (b.reference) {
     const dup = inv.receipts.find((r) => !r.voidJournalId && r.reference && r.reference === b.reference);
     if (dup) throw conflict(`A receipt with reference "${b.reference}" is already recorded on this invoice.`);
@@ -202,6 +243,7 @@ financeRouter.post('/finance/invoices/:id/link', route(async (req, res) => {
   assertCan(u, 'finance.invoices.manage');
   const inv = await prisma.invoice.findUnique({ where: { id: intParam(req.params.id) } });
   if (!inv || inv.status === 'VOID') throw notFound();
+  if (inv.status === 'DRAFT' || inv.status === 'PRO_FORMA') throw badRequest('Issue this invoice before sending a payment link.');
   const token = randomToken(32);
   await prisma.invoiceLink.create({ data: { invoiceId: inv.id, tokenHash: sha256(token), expiresAt: new Date(Date.now() + 30 * 86400_000) } });
   await audit(prisma, u.id, 'invoice.link_created', 'invoice', inv.id, null, req.ip);

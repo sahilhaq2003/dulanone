@@ -112,6 +112,7 @@ export default function App() {
                 <Route path="finance/journals/:id" element={S(<P.Journal />, 'finance.view')} />
                 <Route path="finance/invoices" element={S(<P.Invoices />, 'finance.view')} />
                 <Route path="finance/invoices/new" element={S(<P.NewInvoice />, 'finance.invoices.manage')} />
+                <Route path="finance/invoices/:id/edit" element={S(<P.NewInvoice />, 'finance.invoices.manage')} />
                 <Route path="finance/invoices/:id" element={S(<P.Invoice />, 'finance.view')} />
                 <Route path="finance/payments" element={S(<P.Payments />, 'finance.receipts.manage')} />
                 <Route path="finance/expenses" element={S(<P.Expenses />, 'finance.expenses.submit')} />

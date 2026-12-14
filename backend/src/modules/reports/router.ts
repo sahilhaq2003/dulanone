@@ -35,7 +35,7 @@ const REPORTS: Record<string, ReportDef> = {
   revenue: {
     title: 'Revenue by month', permission: 'finance.reports', columns: [{ key: 'month', label: 'Month' }, { key: 'revenue', label: 'Revenue (LKR)', type: 'money' }, { key: 'invoices', label: 'Invoices', type: 'number' }],
     run: async (f) => {
-      const inv = await prisma.invoice.findMany({ where: { issueDate: dateRange(f), status: { not: 'VOID' }, clientId: f.clientId }, select: { issueDate: true, total: true } });
+      const inv = await prisma.invoice.findMany({ where: { issueDate: dateRange(f), status: { notIn: ['VOID', 'DRAFT', 'PRO_FORMA'] }, clientId: f.clientId }, select: { issueDate: true, total: true } });
       const m = new Map<string, { revenue: number; invoices: number }>();
       for (const i of inv) { const k = ymd(i.issueDate)!.slice(0, 7); const r = m.get(k) ?? { revenue: 0, invoices: 0 }; r.revenue += dec(i.total); r.invoices++; m.set(k, r); }
       return [...m].sort().map(([month, v]) => ({ month, revenue: toDec(v.revenue), invoices: v.invoices }));

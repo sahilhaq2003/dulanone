@@ -85,7 +85,7 @@ projectsRouter.get('/projects/:id/finance', route(async (req, res) => {
   assertCan(u, 'projects.finance.view');
   const p = await loadProject(u, intParam(req.params.id), 'projects.finance.view');
   const [invoices, receipts, expenses, entries, ads] = await Promise.all([
-    prisma.invoice.findMany({ where: { projectId: p.id, status: { not: 'VOID' } }, select: { total: true } }),
+    prisma.invoice.findMany({ where: { projectId: p.id, status: { notIn: ['VOID', 'DRAFT', 'PRO_FORMA'] } }, select: { total: true } }),
     prisma.receipt.findMany({ where: { invoice: { projectId: p.id }, voidJournalId: null }, select: { amount: true } }),
     prisma.expense.findMany({ where: { projectId: p.id, status: 'APPROVED' }, select: { amount: true, isLabour: true, kind: true } }),
     prisma.timeEntry.findMany({ where: { projectId: p.id, status: 'STOPPED' }, select: { costAmount: true, durationMinutes: true, billable: true } }),
