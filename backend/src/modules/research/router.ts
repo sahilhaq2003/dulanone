@@ -329,6 +329,12 @@ researchRouter.post('/research/:id/review', route(async (req, res) => {
     await tx.leadProbabilityChange.create({ data: { leadId, fromPct: null, toPct: b.initialProbability!, reason: `Initial probability set at approval: ${b.remarks}`, userId: u.id } });
     await audit(tx, u.id, 'research.approved', 'lead_research', r.id, { leadId, linked, assignedToId: assignee.id, finalMethod: b.finalMethod, priority: b.priority, initialProbability: b.initialProbability }, req.ip);
     return { lead: await tx.lead.findUniqueOrThrow({ where: { id: leadId }, select: { id: true, referenceNo: true } }), linked };
+  }, {
+    // Approval intentionally performs the claim, lead creation/linking, history
+    // transfer and audit writes atomically. On a remote production database
+    // that can exceed Prisma's 5-second interactive transaction default.
+    maxWait: 10_000,
+    timeout: 30_000,
   });
   await notify({ userIds: [assignee.id], type: 'lead.assigned', title: `New lead assigned: ${r.companyName}`, body: `${result.lead.referenceNo} · ${b.priority} priority · ${b.finalMethod === 'email' ? 'continue by email' : 'contact by phone'}. ${b.remarks}`, entityType: 'lead', entityId: result.lead.id, link: `/sales/leads/${result.lead.id}` });
   if (assignee.id !== r.researcherId) await notify({ userIds: [r.researcherId], type: 'research.approved', title: `Lead approved: ${r.companyName}`, body: `${result.lead.referenceNo} assigned to ${assignee.name}.`, entityType: 'lead_research', entityId: r.id, link: `/research/${r.id}` });
