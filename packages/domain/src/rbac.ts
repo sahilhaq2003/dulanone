@@ -13,6 +13,8 @@ export const PERMISSIONS = {
   'leads.view': 'View leads', 'leads.create': 'Create leads', 'leads.edit': 'Edit leads', 'leads.delete': 'Archive leads', 'leads.import': 'Import leads',
   'sales.pipeline.view': 'View sales pipeline', 'sales.deals.manage': 'Manage deals & convert won deals', 'sales.calls.log': 'Log sales calls & shifts',
   'sales.calls.review': 'Review sales calls', 'sales.commissions.view': 'View commissions', 'sales.targets.manage': 'Manage sales targets',
+  'targets.view': 'View own sales & marketing targets and record authorised achievements', 'targets.manage': 'Create, assign and monitor sales & marketing targets (scope: team / department / all)',
+  'targets.approve': 'Verify manually recorded target achievements', 'targets.configure': 'Configure target categories, KPIs, teams and working days',
   'quotations.manage': 'Manage quotations', 'proposals.manage': 'Manage proposals',
   'campaigns.view': 'View sales campaigns', 'campaigns.manage': 'Create & configure campaigns, templates and reassign leads',
   'trials.manage': 'Run 14-day trials (enrol, onboard, milestones, conversion requests)', 'trials.verify_payment': 'Verify trial ad-budget and conversion payments',
@@ -126,6 +128,20 @@ GRANT_UPGRADES.push({
   },
 });
 
+/** Sales & marketing targets: everyone sees their own targets; managers set and verify them. */
+const TARGET_VIEWERS = ['operations_manager', 'department_manager', 'project_manager', 'marketing_manager', 'account_manager', 'sales_manager', 'sales_executive', 'research_executive', 'graphic_designer', 'content_creator', 'video_editor', 'software_developer', 'finance_officer', 'hr_officer', 'employee', 'intern'];
+GRANT_UPGRADES.push({
+  id: '2026-12-targets',
+  grants: {
+    ...Object.fromEntries(TARGET_VIEWERS.map((r) => [r, ['targets.view']])),
+    director: ['targets.view', 'targets.manage', 'targets.approve', 'targets.configure'],
+    operations_manager: ['targets.view', 'targets.manage', 'targets.approve'],
+    sales_manager: ['targets.view', 'targets.manage', 'targets.approve'],
+    marketing_manager: ['targets.view', 'targets.manage', 'targets.approve'],
+    department_manager: ['targets.view', ['targets.manage', 'department'], ['targets.approve', 'department']],
+  },
+});
+
 /**
  * One-time role replacements: the role's grants are replaced by exactly this
  * list (recorded so it never runs twice and later admin edits are kept).
@@ -176,6 +192,8 @@ function match(grant: string, perm: string): boolean {
  */
 export const IMPLIED_BY: Record<string, string[]> = {
   'services.view': ['services.manage', 'packages.manage'],
+  'targets.view': ['targets.manage', 'targets.approve', 'targets.configure', 'sales.targets.manage'],
+  'targets.manage': ['sales.targets.manage'],
 };
 
 /** Widest scope the principal has for a permission, or null if denied. */

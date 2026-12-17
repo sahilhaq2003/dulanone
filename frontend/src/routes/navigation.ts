@@ -2,7 +2,7 @@
 import {
   LayoutDashboard, UserCircle, Bell, CheckSquare, Target, KanbanSquare, Building2, FileText, FileSignature, FolderKanban, LayoutTemplate, ListTodo, Flag, CalendarDays, BarChart3,
   Megaphone, Users2, CalendarRange, Search, Rocket, Palette, ThumbsUp, BellRing, Wallet, LineChart, Timer, ClipboardList, Gauge, Fingerprint, CalendarClock, PieChart,
-  Landmark, Receipt, GraduationCap, CreditCard, Banknote, ScrollText, HandCoins, Briefcase, Network, Package, Boxes, FolderOpen, MessageSquare, UserCog, ShieldCheck, Workflow, Plug, History, Trash2, Settings, LucideIcon,
+  Goal, Landmark, Receipt, GraduationCap, CreditCard, Banknote, ScrollText, HandCoins, Briefcase, Network, Package, Boxes, FolderOpen, MessageSquare, UserCog, ShieldCheck, Workflow, Plug, History, Trash2, Settings, LucideIcon,
 } from 'lucide-react';
 
 export interface NavItem { label: string; to: string; icon: LucideIcon; permission?: string | string[] }
@@ -21,6 +21,7 @@ export const NAVIGATION: NavGroup[] = [
     { label: 'Research Documents', to: '/research/documents', icon: FolderOpen, permission: ['research.prospects', 'research.review', 'research.documents.view', 'research.documents.manage'] },
     { label: 'Lead Management', to: '/sales/lead-management', icon: Gauge, permission: ['leads.approve', 'research.review'] },
     { label: 'My Leads', to: '/sales/my-leads', icon: UserCircle, permission: 'leads.view' },
+    { label: 'Targets', to: '/targets', icon: Goal, permission: ['targets.view', 'targets.manage', 'sales.targets.manage'] },
     { label: 'Campaigns', to: '/campaigns', icon: Rocket, permission: 'campaigns.view' },
     { label: 'Leads', to: '/r/leads', icon: Target, permission: 'leads.view' },
     { label: 'Sales Pipeline', to: '/sales/pipeline', icon: KanbanSquare, permission: 'sales.pipeline.view' },

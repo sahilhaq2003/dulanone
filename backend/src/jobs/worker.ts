@@ -15,6 +15,7 @@ import { sendEmail, claudeComplete, triggerN8n, metaPublish, signedMediaToken, r
 import { env } from '../config/env.js';
 import { currentContentHash, markPublishedIfComplete } from '../modules/social/router.js';
 import { attendanceIdleSweep } from '../modules/time/attendance.js';
+import { targetSweep } from '../modules/targets/router.js';
 
 type Handler = (payload: Record<string, any>) => Promise<void>;
 const WORKER = `${os.hostname()}-${process.pid}`;
@@ -104,6 +105,12 @@ const handlers: Record<string, Handler> = {
     if (!m || m.googleEventId) return;
     const id = await googleCalendarInsert({ summary: m.title, description: m.notes ?? undefined, start: m.startAt, end: m.endAt, attendees: m.attendees.map((a) => a.user.email) });
     if (id) await prisma.meeting.update({ where: { id: m.id }, data: { googleEventId: id } });
+  },
+
+  /** Targets: completions, behind-schedule and deadline alerts, approval reminders, follow-up digests (own job so a failure never blocks the main sweep). */
+  async 'targets.sweep'() {
+    const r = await targetSweep();
+    await audit(prisma, null, 'jobs.targets_sweep', 'system', localDate(new Date(), TZ), r);
   },
 
   /** Daily sweep: deadlines, overdue tasks, invoices, renewals, unsubmitted timesheets, recurring tasks, escalations. */
@@ -202,6 +209,8 @@ async function schedule() {
   const local = new Date(now.getTime() + 330 * 60_000);
   // Daily sweep once per local day after 07:00 Asia/Colombo.
   if (local.getUTCHours() >= 7) await enqueueJob(prisma, 'sweep.daily', {}, { uniqueKey: `sweep.daily:${local.toISOString().slice(0, 10)}` });
+  // Target alerts once per local day after 09:30, when the working day has started.
+  if (local.getUTCHours() * 60 + local.getUTCMinutes() >= 570) await enqueueJob(prisma, 'targets.sweep', {}, { uniqueKey: `targets.sweep:${local.toISOString().slice(0, 10)}` });
   // Row locking makes this safe when more than one worker runs the sweep.
   const minute = now.toISOString().slice(0, 16);
   if (minute !== lastAttendanceSweepMinute) {

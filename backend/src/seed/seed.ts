@@ -11,6 +11,7 @@ import { env } from '../config/env.js';
 import { prisma, logger } from '../lib/core.js';
 import { hashPassword, createPasswordToken } from '../modules/auth/router.js';
 import { seedSales } from './salesSeed.js';
+import { ensureDefaults as seedTargetCatalog } from '../modules/targets/service.js';
 
 const DEFAULT_SETTINGS: Record<string, string> = {
   'system.timezone': 'Asia/Colombo',
@@ -111,6 +112,7 @@ export async function seed(): Promise<void> {
     }
   }
   await seedSales();
+  await seedTargetCatalog();
   logger.info('Seed complete');
 }
 

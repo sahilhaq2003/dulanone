@@ -33,3 +33,13 @@ describe('formatting helpers', () => {
     expect(fromLocalInput('2026-12-07T10:00')).toBe(iso);
   });
 });
+
+describe('targets side-panel button', () => {
+  it('shows Targets to sales managers (sales.targets.manage) and admins, not to clients', () => {
+    expect(visible('sales_manager')).toContain('Targets');
+    expect(visible('director')).toContain('Targets');
+    expect(visible('super_admin')).toContain('Targets');
+    expect(NAVIGATION.flatMap((g) => g.items).find((i) => i.label === 'Targets')?.to).toBe('/targets');
+    expect(allowed(NAVIGATION.flatMap((g) => g.items).find((i) => i.label === 'Targets')!, () => false)).toBe(false);
+  });
+});

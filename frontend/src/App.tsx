@@ -32,6 +32,7 @@ const researchDocs = () => import('@/pages/researchDocuments');
 const leadProfile = () => import('@/pages/leadProfile');
 const leadDash = () => import('@/pages/leadDashboards');
 const activityLog = () => import('@/pages/activityLog');
+const targets = () => import('@/pages/targets');
 
 const P = {
   Home: L(roleDash, 'HomeDashboard'), CompanyDashboard: L(dash, 'CompanyDashboard'), MyWorkspace: L(dash, 'MyWorkspace'), Notifications: L(dash, 'NotificationsPage'),
@@ -45,6 +46,7 @@ const P = {
   Users: L(adm, 'UsersAdmin'), Roles: L(adm, 'RolesAdmin'), Workflows: L(adm, 'WorkflowsAdmin'), Integrations: L(adm, 'IntegrationsAdmin'), Audit: L(activityLog, 'ActivityLogPage'), RecycleBin: L(activityLog, 'RecycleBinPage'), Settings: L(adm, 'SettingsAdmin'),
   Portal: L(portal, 'PortalOverview'), PortalContent: L(portal, 'PortalContent'),
   Campaigns: L(camp, 'CampaignsPage'), Campaign: L(camp, 'CampaignWorkspace'), Trial: L(trial, 'TrialDetail'), Training: L(train, 'TrainingHome'), TrainingEnrollment: L(train, 'TrainingEnrollmentPage'), LeadProfile: L(leadProfile, 'LeadProfile'), LeadManagement: L(leadDash, 'LeadManagementDashboard'), MyLeads: L(leadDash, 'MyLeadsDashboard'), Research: L(research, 'ResearchHome'), ResearchDocuments: L(researchDocs, 'ResearchDocumentsPage'), ResearchForm: L(research, 'ResearchForm'),
+  Targets: L(targets, 'TargetsPage'),
   ResourceList: L(res, 'ResourceListPage'), ResourceDetail: L(res, 'ResourceDetailPage'), Account: L(auth, 'AccountPage'),
 };
 
@@ -84,6 +86,7 @@ export default function App() {
                 <Route path="sales/leads/:id" element={S(<P.LeadProfile />, 'leads.view')} />
                 <Route path="sales/my-leads" element={S(<P.MyLeads />, 'leads.view')} />
                 <Route path="sales/lead-management" element={S(<P.LeadManagement />, 'research.review')} />
+                <Route path="targets" element={S(<P.Targets />, 'targets.view')} />
                 <Route path="clients/:id" element={S(<P.ClientWorkspace />, 'clients.view')} />
                 <Route path="campaigns" element={S(<P.Campaigns />, 'campaigns.view')} />
                 <Route path="campaigns/:id" element={S(<P.Campaign />, 'campaigns.view')} />

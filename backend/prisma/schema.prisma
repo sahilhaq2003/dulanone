@@ -1288,6 +1288,146 @@ model SalesTarget {
   @@map("sales_targets")
 }
 
+// -----------------------------------------------------------------------------
+// Sales & marketing target management
+// -----------------------------------------------------------------------------
+
+/// Target category (Lead Research, Sales Outreach…). Administrators add their own.
+model TargetCategory {
+  id          Int         @id @default(autoincrement())
+  key         String?     @unique @db.VarChar(60)
+  name        String      @unique @db.VarChar(120)
+  description String?     @db.Text
+  color       String?     @db.VarChar(9)
+  position    Int         @default(0)
+  isSystem    Boolean     @default(false)
+  active      Boolean     @default(true)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  kpis        TargetKpi[]
+
+  @@map("target_categories")
+}
+
+/// A measurable KPI. `source` names an automatic CRM data source, or "manual".
+model TargetKpi {
+  id          Int            @id @default(autoincrement())
+  key         String         @unique @db.VarChar(60)
+  categoryId  Int
+  name        String         @db.VarChar(160)
+  description String?        @db.Text
+  unit        String         @default("count") @db.VarChar(30)
+  source      String         @default("manual") @db.VarChar(60)
+  aggregation String         @default("sum") @db.VarChar(10)
+  direction   String         @default("higher") @db.VarChar(10)
+  position    Int            @default(0)
+  isSystem    Boolean        @default(false)
+  active      Boolean        @default(true)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  category    TargetCategory @relation(fields: [categoryId], references: [id])
+  targets     Target[]
+
+  @@index([categoryId])
+  @@map("target_kpis")
+}
+
+/// Sales / marketing team used to assign and filter targets.
+model TargetTeam {
+  id           Int                @id @default(autoincrement())
+  name         String             @unique @db.VarChar(120)
+  description  String?            @db.Text
+  leaderId     Int?
+  departmentId Int?
+  active       Boolean            @default(true)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  members      TargetTeamMember[]
+  targets      Target[]
+
+  @@map("target_teams")
+}
+
+model TargetTeamMember {
+  teamId Int
+  userId Int
+  team   TargetTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, userId])
+  @@index([userId])
+  @@map("target_team_members")
+}
+
+/// A target. Parent/child targets (monthly → weekly → daily) share `familyId`
+/// (the top target's id) so manual achievements are recorded once per family
+/// and each target measures its own window: nothing is counted twice.
+model Target {
+  id           Int           @id @default(autoincrement())
+  name         String        @db.VarChar(190)
+  description  String?       @db.Text
+  kpiId        Int
+  assigneeType String        @default("user") @db.VarChar(12)
+  userId       Int?
+  teamId       Int?
+  departmentId Int?
+  campaignId   Int?
+  targetValue  Decimal       @db.Decimal(18, 2)
+  unit         String?       @db.VarChar(30)
+  periodType   String        @default("monthly") @db.VarChar(10)
+  recurring    Boolean       @default(false)
+  startDate    DateTime      @db.Date
+  endDate      DateTime?     @db.Date
+  priority     String        @default("Medium") @db.VarChar(10)
+  calcMethod   String        @default("auto") @db.VarChar(10)
+  status       String        @default("Active") @db.VarChar(12)
+  parentId     Int?
+  familyId     Int?
+  isOverride   Boolean       @default(false)
+  createdById  Int?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  kpi          TargetKpi     @relation(fields: [kpiId], references: [id])
+  team         TargetTeam?   @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  parent       Target?       @relation("TargetTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children     Target[]      @relation("TargetTree")
+  entries      TargetEntry[]
+
+  @@index([status, periodType, startDate])
+  @@index([userId])
+  @@index([teamId])
+  @@index([departmentId])
+  @@index([familyId])
+  @@index([parentId])
+  @@map("targets")
+}
+
+/// Manually recorded achievement for a manual KPI, verified by a manager.
+/// `reference` (e.g. an invoice or client name) is unique per target family.
+model TargetEntry {
+  id           Int       @id @default(autoincrement())
+  targetId     Int
+  familyId     Int
+  userId       Int
+  entryDate    DateTime  @db.Date
+  value        Decimal   @db.Decimal(18, 2)
+  reference    String?   @db.VarChar(120)
+  note         String?   @db.Text
+  evidenceUrl  String?   @db.VarChar(500)
+  status       String    @default("Pending") @db.VarChar(10)
+  recordedById Int
+  reviewedById Int?
+  reviewedAt   DateTime?
+  reviewNote   String?   @db.Text
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  target       Target    @relation(fields: [targetId], references: [id], onDelete: Cascade)
+
+  @@unique([familyId, reference])
+  @@index([familyId, status, entryDate])
+  @@index([status, createdAt])
+  @@map("target_entries")
+}
+
 model SalesCommission {
   id            Int      @id @default(autoincrement())
   employeeId    Int?
