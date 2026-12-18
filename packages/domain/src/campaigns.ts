@@ -137,7 +137,7 @@ export const TRIAL_STATUSES = [
 export type TrialStatus = (typeof TRIAL_STATUSES)[number];
 export const CLOSED_TRIAL_STATUSES: readonly string[] = ['Paid active', 'Closed - declined', 'Closed - no response'];
 export const PAYMENT_STATUSES = ['Not received', 'Submitted', 'Verified', 'Rejected'] as const;
-export const MIN_TRIAL_AD_BUDGET_USD = 20;
+export const MIN_TRIAL_AD_BUDGET_USD = 0;
 
 /**
  * Time-driven status: the trial ends at the end of Day 14 whatever the client
@@ -177,8 +177,7 @@ export function activationBlockers(f: ActivationFacts): string[] {
   if (f.status !== 'Pending start') out.push(`The trial is already "${f.status}".`);
   if (!f.agreementFiles) out.push('Upload the signed trial agreement.');
   if (!f.agreementRef?.trim() || !f.agreementSignedAt) out.push('Record the agreement reference and signature date.');
-  if (f.paymentStatus !== 'Verified') out.push('Finance must verify the advertising budget (minimum USD 20 or the agreed LKR equivalent).');
-  else if ((f.verifiedUsd ?? 0) < MIN_TRIAL_AD_BUDGET_USD) out.push(`The verified advertising budget is below USD ${MIN_TRIAL_AD_BUDGET_USD}.`);
+  if (f.paymentStatus !== 'Verified') out.push('Finance must verify the advertising budget.');
   if (!f.startDate) out.push('Confirm the official start date.');
   if (!f.salesOwnerId || !f.marketingOwnerId || !f.producerId || !f.financeReviewerId) out.push('Assign the sales owner, marketing owner, content producer and finance reviewer.');
   if (!f.accountOwnership) out.push('Record whether the Facebook/Instagram accounts are client-owned or designated company-owned trial resources.');

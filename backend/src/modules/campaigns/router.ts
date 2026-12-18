@@ -454,7 +454,7 @@ campaignsRouter.post('/campaigns/:id/trials', route(async (req, res) => {
       data: { referenceNo: await nextNumber(tx, 'trial', TRIAL_PREFIX), campaignId: c.id, leadId: lead.id, clientId, salesOwnerId: lead.ownerId ?? u.id, deliverables: DEFAULT_DELIVERABLES as unknown as Prisma.InputJsonValue, createdById: u.id, agreementVersion: 'Trial agreement v1 (2 pages)' },
     });
     await tx.lead.update({ where: { id: lead.id }, data: { clientId, campaignStatus: lead.campaignStatus === 'Qualified' ? 'Awaiting agreement / payment' : lead.campaignStatus } });
-    await activity(tx, 'lead', lead.id, u.id, `Trial ${t.referenceNo} opened — collect the signed agreement and the USD ${MIN_TRIAL_AD_BUDGET_USD} ad budget`, 'trial');
+    await activity(tx, 'lead', lead.id, u.id, `Trial ${t.referenceNo} opened — collect the signed agreement and the ad budget`, 'trial');
     await audit(tx, u.id, 'trials.created', 'trial', t.id, { leadId: lead.id, clientId }, req.ip);
     return t;
   });
@@ -545,7 +545,6 @@ campaignsRouter.post('/trials/:id/payment', route(async (req, res) => {
   const b = z.object({ currency: z.enum(['USD', 'LKR']), amount: money, fxRate: z.string().regex(/^\d+(\.\d{1,6})?$/).nullish(), paymentRef: z.string().trim().min(2).max(120), paymentDate: isoDate, notes: z.string().max(2000).nullish() }).parse(req.body);
   if (b.currency === 'LKR' && !b.fxRate) throw badRequest('Enter the agreed USD→LKR exchange rate for an LKR payment.');
   const usd = paymentUsd({ currency: b.currency, amount: Number(b.amount), fxRate: b.fxRate ? Number(b.fxRate) : null });
-  if (usd != null && usd < MIN_TRIAL_AD_BUDGET_USD) throw badRequest(`The minimum trial advertising budget is USD ${MIN_TRIAL_AD_BUDGET_USD} (this is about USD ${usd}).`);
   await prisma.$transaction(async (tx) => {
     await tx.trialEnrollment.update({ where: { id: t.id }, data: { paidCurrency: b.currency, paidAmount: b.amount, fxRate: b.fxRate ?? null, paymentRef: b.paymentRef, paymentDate: dateOnly(b.paymentDate), paymentNotes: b.notes ?? null, paymentStatus: 'Submitted', verifiedUsd: null, paymentVerifiedAt: null, paymentVerifiedById: null } });
     await activity(tx, 'client', t.clientId!, u.id, `Trial ad budget submitted for verification: ${b.currency} ${b.amount} (ref ${b.paymentRef})`, 'payment');
@@ -564,7 +563,7 @@ campaignsRouter.post('/trials/:id/payment/review', route(async (req, res) => {
   if (t.paymentStatus !== 'Submitted') throw unprocessable('There is no submitted payment to review.');
   if (b.decision === 'reject' && (b.notes ?? '').trim().length < 3) throw badRequest('Record why the payment proof was rejected.');
   const usd = paymentUsd({ currency: t.paidCurrency, amount: t.paidAmount == null ? null : Number(t.paidAmount), fxRate: t.fxRate == null ? null : Number(t.fxRate) });
-  if (b.decision === 'verify' && (usd == null || usd < MIN_TRIAL_AD_BUDGET_USD)) throw unprocessable(`The payment is below USD ${MIN_TRIAL_AD_BUDGET_USD} or has no exchange rate.`);
+  if (b.decision === 'verify' && usd == null) throw unprocessable(`The payment has no exchange rate.`);
   await prisma.$transaction(async (tx) => {
     await tx.trialEnrollment.update({ where: { id: t.id }, data: b.decision === 'verify' ? { paymentStatus: 'Verified', verifiedUsd: String(usd), paymentVerifiedAt: new Date(), paymentVerifiedById: u.id, paymentNotes: b.notes ?? t.paymentNotes } : { paymentStatus: 'Rejected', paymentNotes: b.notes } });
     await activity(tx, 'client', t.clientId!, u.id, b.decision === 'verify' ? `Finance verified the trial ad budget (USD ${usd})` : `Finance rejected the trial payment proof: ${b.notes}`, 'payment');

@@ -161,7 +161,7 @@ function Payment({ t, refresh }: { t: any; refresh: () => void }) {
   const usd = f.currency === 'USD' ? Number(f.amount || 0) : f.fxRate ? Number(f.amount || 0) / Number(f.fxRate) : null;
   async function run(path: string, body: Record<string, unknown>, ok: string) { setBusy(true); try { await post(path, body); toast.success(ok); setReview(''); refresh(); } catch (e) { toast.error(errMsg(e)); } finally { setBusy(false); } }
   return (
-    <Card title={<span className="flex items-center gap-2"><Wallet className="h-4 w-4" />Advertising budget</span>} description={`Client-funded, minimum USD ${t.constants.minUsd} (USD 10/week × 2). Separate from service revenue; spent funds are non-refundable.`}>
+    <Card title={<span className="flex items-center gap-2"><Wallet className="h-4 w-4" />Advertising budget</span>} description={`Client-funded. Separate from service revenue; spent funds are non-refundable.`}>
       <div className="mb-3 flex items-center gap-2"><Badge tone={statusTone(t.paymentStatus === 'Verified' ? 'approved' : t.paymentStatus)}>{t.paymentStatus}</Badge>{t.verifiedUsd && <span className="text-sm">USD {t.verifiedUsd} verified by {t.names[t.paymentVerifiedById] ?? '—'} {t.paymentVerifiedAt && `on ${fmtDate(t.paymentVerifiedAt)}`}</span>}</div>
       {t.paidAmount && <p className="mb-2 text-xs text-subtle">Recorded: {t.paidCurrency} {t.paidAmount}{t.fxRate ? ` @ ${t.fxRate}` : ''} · ref {t.paymentRef} · {fmtDate(t.paymentDate)}{t.paymentNotes ? ` · ${t.paymentNotes}` : ''}</p>}
       {t.status === 'Pending start' && t.paymentStatus !== 'Verified' && t.paymentStatus !== 'Submitted' && t.permissions.manage && (
@@ -172,7 +172,7 @@ function Payment({ t, refresh }: { t: any; refresh: () => void }) {
           <Field label="Paid on"><Input type="date" value={f.paymentDate} max={today()} onChange={(e) => setF({ ...f, paymentDate: e.target.value })} /></Field>
           <div className="col-span-2"><Field label="Transaction reference"><Input value={f.paymentRef} onChange={(e) => setF({ ...f, paymentRef: e.target.value })} /></Field></div>
           <div className="col-span-2"><Field label="Notes"><Input value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} /></Field></div>
-          {usd != null && f.amount && <p className={cn('col-span-2 text-xs', usd < t.constants.minUsd ? 'text-danger' : 'text-subtle')}>≈ USD {usd.toFixed(2)}</p>}
+          {usd != null && f.amount && <p className="col-span-2 text-xs text-subtle">≈ USD {usd.toFixed(2)}</p>}
           <Button className="col-span-2" loading={busy} onClick={() => run(`/trials/${t.id}/payment`, { ...f, fxRate: f.fxRate || null, notes: f.notes || null }, 'Sent to Finance for verification')}>Submit for Finance verification</Button>
           <p className="col-span-2 text-[11px] text-subtle">Attach the receipt under “Agreement, proof & reports”.</p>
         </div>
