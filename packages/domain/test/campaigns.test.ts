@@ -48,12 +48,12 @@ test('trial status: completes after Day 14 and enters the decision period on Day
   assert.equal(effectiveTrialStatus({ status: 'Pending start', startDate: '2026-12-08' }, '2026-12-30'), 'Pending start');
 });
 
-test('activation gates: missing agreement or unverified USD 20 blocks the start (acceptance test 03)', () => {
+test('activation gates: missing agreement or unverified ad budget blocks the start (acceptance test 03)', () => {
   const ok: ActivationFacts = { status: 'Pending start', agreementRef: 'AG-1', agreementSignedAt: '2026-12-07', agreementFiles: 1, paymentStatus: 'Verified', verifiedUsd: 20, startDate: '2026-12-08', salesOwnerId: 1, marketingOwnerId: 2, producerId: 3, financeReviewerId: 4, accountOwnership: 'client', assetsReady: true, activeTrials: 0, capacity: 5 };
   assert.deepEqual(activationBlockers(ok), []);
   assert.equal(activationBlockers({ ...ok, agreementFiles: 0 }).length, 1);
   assert.equal(activationBlockers({ ...ok, paymentStatus: 'Submitted' }).length, 1);
-  assert.equal(activationBlockers({ ...ok, verifiedUsd: 19.99 }).length, 1);
+  assert.deepEqual(activationBlockers({ ...ok, verifiedUsd: 10 }), []); // no minimum budget
   assert.equal(activationBlockers({ ...ok, activeTrials: 5 }).length, 1);
   assert.deepEqual(activationBlockers({ ...ok, activeTrials: 5, capacityOverride: true }), []);
   assert.ok(activationBlockers({ ...ok, status: 'Trial active' }).length > 0);
