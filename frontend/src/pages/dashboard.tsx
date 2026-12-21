@@ -11,6 +11,7 @@ import {
 import { get, post, put } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { ResearchDocuments } from './researchDocuments';
+import { Festive, FestiveMark, festiveGreeting } from '@/components/Festive';
 import { Badge, Button, Card, Confirm,EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SectionTitle, Skeleton, statusTone } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
 import { cn, money, fmtDate, fmtDateTime, today, addDays, titleCase, TZ, hours } from '@/lib/utils';
@@ -156,14 +157,14 @@ export function CompanyDashboard() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title={`${greeting()}${me?.name ? `, ${firstName(me.name)}` : ''}`}
+      <Festive><PageHeader
+        title={<>{festiveGreeting(greeting())}{me?.name ? `, ${firstName(me.name)}` : ''}<FestiveMark /></>}
         description={`Here's how the company is doing · ${fmtDate(f.from)} – ${fmtDate(f.to)}`}
         actions={<>
           <Button variant="outline" size="sm" onClick={() => q.refetch()} disabled={q.isFetching} aria-label="Refresh figures"><RefreshCw className={cn('h-4 w-4', q.isFetching && 'animate-spin')} aria-hidden />Refresh</Button>
           <Button variant="outline" size="sm" onClick={() => { setDraftHidden(new Set(hidden)); setCustomise(true); }}><SlidersHorizontal className="h-4 w-4" aria-hidden />Customise</Button>
         </>}
-      />
+      /></Festive>
 
       <QuickActions actions={actions} />
 
@@ -400,11 +401,11 @@ export function MyWorkspace() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title={`${greeting()}${me?.name ? `, ${firstName(me.name)}` : ''}`}
+      <Festive><PageHeader
+        title={<>{festiveGreeting(greeting())}{me?.name ? `, ${firstName(me.name)}` : ''}<FestiveMark /></>}
         description={`${fmtDate(d.today)} · ${summary}`}
         actions={<Link to="/time/timer"><Button variant="outline"><Timer className="h-4 w-4" aria-hidden />{d.timer ? 'Open timer' : 'Start timer'}</Button></Link>}
-      />
+      /></Festive>
 
       {can('time.track') && <ClockCard attendance={d.attendance} onChanged={() => q.refetch()} />}
 

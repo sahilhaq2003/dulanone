@@ -172,3 +172,20 @@ main .animate-page-enter > div > *:nth-child(n+7) { animation-delay: 260ms; }
 @media (max-width: 767px) {
   input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea { font-size: 16px !important; }
 }
+
+/* Christmas week decoration on dashboard headers (components/Festive.tsx) */
+@keyframes festive-fall {
+  0% { transform: translate(0, 0); opacity: 0; }
+  15% { opacity: 1; }
+  50% { transform: translate(10px, 50px); }
+  100% { transform: translate(-6px, 110px); opacity: 0; }
+}
+@keyframes festive-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes festive-snow {
+  0% { transform: translate(0, 0); }
+  50% { transform: translate(14px, 52vh); }
+  100% { transform: translate(-8px, 105vh); }
+}
+.festive-snow { animation: festive-snow linear infinite; }
+.festive-flake { animation: festive-fall linear infinite; }
+.festive-light { animation: festive-twinkle 2.4s ease-in-out infinite; box-shadow: 0 0 6px currentColor; }

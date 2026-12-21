@@ -4,6 +4,7 @@
  * switcher lets people open any other dashboard their permissions allow.
  */
 import { ReactNode } from 'react';
+import { Festive, FestiveMark, festiveGreeting } from '@/components/Festive';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend, Cell, PieChart, Pie } from 'recharts';
@@ -85,7 +86,7 @@ function useRoleData(kind: Kind) {
 function Header({ kind, subtitle }: { kind: Kind; subtitle: string }) {
   const { me } = useAuth();
   const d = DASHBOARDS.find((x) => x.kind === kind)!;
-  return <PageHeader title={`${greeting()}${me?.name ? `, ${firstName(me.name)}` : ''}`} description={<><span className="font-medium text-fg">{d.title}</span> · {subtitle}</>} />;
+  return <Festive><PageHeader title={<>{festiveGreeting(greeting())}{me?.name ? `, ${firstName(me.name)}` : ''}<FestiveMark /></>} description={<><span className="font-medium text-fg">{d.title}</span> · {subtitle}</>} /></Festive>;
 }
 function Shell({ q, children }: { q: ReturnType<typeof useRoleData>; children: (d: any) => ReactNode }) {
   if (q.isError) return <ErrorState error={q.error} retry={() => q.refetch()} />;
