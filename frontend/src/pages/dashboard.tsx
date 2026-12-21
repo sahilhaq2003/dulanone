@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { get, post, put } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
+import { ResearchDocuments } from './researchDocuments';
 import { Badge, Button, Card, Confirm,EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SectionTitle, Skeleton, statusTone } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
 import { cn, money, fmtDate, fmtDateTime, today, addDays, titleCase, TZ, hours } from '@/lib/utils';
@@ -43,8 +44,9 @@ const ACTION_TONES = ['bg-primary/10 text-primary', 'bg-accent/10 text-accent', 
 export function QuickActions({ actions, title = 'Quick actions', description = 'Jump straight into the things you do most often.' }: { actions: QuickAction[]; title?: string; description?: string }) {
   const { can } = useAuth();
   const visible = actions.filter((a) => !a.permission || can(a.permission));
-  if (!visible.length) return null;
-  return (
+  // The latest research document (super admins only) sits right under the greeting and quick actions.
+  if (!visible.length) return <ResearchDocuments mode="dashboard" />;
+  return (<>
     <section aria-label={title} className="space-y-2">
       <SectionTitle icon={<Zap />} title={title} description={description} />
       <div className="stagger-children grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
@@ -60,7 +62,8 @@ export function QuickActions({ actions, title = 'Quick actions', description = '
         ))}
       </div>
     </section>
-  );
+    <ResearchDocuments mode="dashboard" />
+  </>);
 }
 
 /* -------------------------------------------------------- attention banner */

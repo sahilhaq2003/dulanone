@@ -17,7 +17,6 @@ import { useAuth } from '@/lib/auth';
 import { Badge, Card, EmptyState, ErrorState, Kpi, PageHeader, SectionTitle, Skeleton, statusTone } from '@/components/ui';
 import { cn, money, fmtDate, fmtDateTime, titleCase } from '@/lib/utils';
 import { ResearchHome } from './research';
-import { ResearchDocuments } from './researchDocuments';
 import { AttentionPanel, Alert, CompanyDashboard, KpiGrid, MyWorkspace, QuickAction, QuickActions, ViewAll, firstName, greeting, plural } from './dashboard';
 
 /* ------------------------------------------------------------- registry */
@@ -73,7 +72,6 @@ export function HomeDashboard() {
           ))}
         </nav>
       )}
-      {current !== 'research' && <ResearchDocuments mode="dashboard" />}
       {current === 'research' ? <ResearchHome embedded /> : current === 'company' ? <CompanyDashboard /> : current === 'workspace' ? <MyWorkspace /> : current === 'finance' ? <FinanceDashboard /> : current === 'sales' ? <SalesDashboard /> : current === 'marketing' ? <MarketingDashboard /> : current === 'projects' ? <ProjectsDashboard /> : <HrDashboard />}
     </div>
   );

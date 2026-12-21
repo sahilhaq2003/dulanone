@@ -53,7 +53,7 @@ export function ResearchDocuments({ mode }: { mode: 'page' | 'researcher' | 'das
   const [editing, setEditing] = useState<ResearchDoc | 'new' | null>(null);
   const [removing, setRemoving] = useState<ResearchDoc | null>(null);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
-  const list = useDocs(box, full ? q : '', full ? 200 : DASHBOARD_LIMIT, mode !== 'dashboard' || isAdmin);
+  const list = useDocs(box, full ? q : '', full ? 200 : mode === 'dashboard' ? 1 : DASHBOARD_LIMIT, mode !== 'dashboard' || isAdmin);
   const ref = useRef<HTMLDivElement>(null);
   const d = list.data;
   useEffect(() => { if (focusId && d?.data.some((x) => x.id === focusId)) ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [focusId, d]);
@@ -66,10 +66,11 @@ export function ResearchDocuments({ mode }: { mode: 'page' | 'researcher' | 'das
 
   return (
     <div ref={ref} id="research-documents">
-      <Card title={<span className="inline-flex items-center gap-2"><FileStack className="h-4 w-4 text-primary" />{full ? 'All research documents' : 'Latest research documents'}</span>}
+      <Card title={<span className="inline-flex items-center gap-2"><FileStack className="h-4 w-4 text-primary" />{full ? 'All research documents' : mode === 'dashboard' ? 'Latest research' : 'Latest research documents'}</span>}
         description={full ? undefined : mode === 'researcher' ? 'Your most recent uploads. Super admins can see every uploaded document.' : 'The most recent research uploaded by the research team.'}
         actions={<div className="flex flex-wrap gap-2">
-          {!full && <Link to="/research/documents"><Button size="sm" variant="outline">View all{d?.total ? ` (${d.total})` : ''}<ArrowRight className="h-4 w-4" /></Button></Link>}
+          {mode === 'dashboard' ? (d && d.total > 1 && <Link to="/research/documents"><Button size="sm" variant="outline">See others ({d.total - 1})<ArrowRight className="h-4 w-4" /></Button></Link>)
+            : !full && <Link to="/research/documents"><Button size="sm" variant="outline">View all{d?.total ? ` (${d.total})` : ''}<ArrowRight className="h-4 w-4" /></Button></Link>}
           {d?.canUpload && mode !== 'dashboard' && <Button size="sm" onClick={() => setEditing('new')}><Upload className="h-4 w-4" />Upload research</Button>}
         </div>}>
         {full && (
