@@ -48,7 +48,6 @@ export function Festive({ children }: { children: ReactNode }) {
         ))}
       </div>
       <div className="relative">{children}</div>
-      <SnowFall />
     </div>
   );
 }
@@ -57,12 +56,14 @@ export function Festive({ children }: { children: ReactNode }) {
 const SNOW = Array.from({ length: 28 }, (_, i) => [(i * 37) % 100 + (i % 3) * 0.7, (i * 1.7) % 14, 12 + (i * 5) % 9, 2 + (i % 3)] as const);
 
 /**
- * Small snowflakes drifting down the whole window. It sits above the page but
+ * Small snowflakes drifting down the whole window, on every page, during
+ * Christmas week only (rendered once at the app root). It sits above the page but
  * below menus and dialogs, ignores the mouse, keyboard and screen readers, and
  * is hidden for people who prefer reduced motion — so nothing behind it is
  * ever blocked.
  */
-function SnowFall() {
+export function SnowFall() {
+  if (!isChristmasWeek()) return null;
   // Portalled to <body> so page entrance animations (transforms) can't trap it inside the page box.
   return createPortal(
     <div aria-hidden className="pointer-events-none fixed inset-0 z-[25] overflow-hidden motion-reduce:hidden">

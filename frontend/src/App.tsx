@@ -1,4 +1,5 @@
 import { lazy, Suspense, ReactNode } from 'react';
+import { SnowFall } from '@/components/Festive';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
@@ -140,6 +141,7 @@ export default function App() {
             </Routes>
           </Suspense>
         </BrowserRouter>
+        <SnowFall />
         <Toaster richColors closeButton position="top-right" />
         <AuthTransition />
       </AuthProvider>
