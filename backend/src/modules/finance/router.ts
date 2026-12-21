@@ -148,6 +148,24 @@ financeRouter.get('/finance/clients/:id/billing', route(async (req, res) => {
   res.json({ data: { billing, contacts } });
 }));
 
+/** Agreement / project references for the invoice form's picker: projects, trial agreements and contracts (of one client when given). */
+financeRouter.get('/finance/references', route(async (req, res) => {
+  assertCan(currentUser(req), 'finance.invoices.manage');
+  const { clientId } = z.object({ clientId: z.coerce.number().int().positive().optional() }).parse(req.query);
+  const where = clientId ? { clientId } : {};
+  const [projects, trials, contracts] = await Promise.all([
+    prisma.project.findMany({ where, select: { referenceNo: true, name: true }, orderBy: { id: 'desc' }, take: 200 }),
+    prisma.trialEnrollment.findMany({ where, select: { referenceNo: true, agreementRef: true }, orderBy: { id: 'desc' }, take: 200 }),
+    prisma.contract.findMany({ where: { ...where, evidenceRef: { not: null } }, select: { evidenceRef: true, title: true }, orderBy: { id: 'desc' }, take: 200 }),
+  ]);
+  const out = new Map<string, { value: string; label: string; hint: string }>();
+  const add = (value: string | null | undefined, label: string, hint: string) => { const v = value?.trim(); if (v && !out.has(v)) out.set(v, { value: v, label, hint }); };
+  for (const p of projects) add(p.referenceNo, `${p.referenceNo} · ${p.name}`, 'Project');
+  for (const t of trials) { add(t.agreementRef, t.agreementRef ?? '', 'Trial agreement'); add(t.referenceNo, t.referenceNo, 'Trial'); }
+  for (const c of contracts) add(c.evidenceRef, `${c.evidenceRef} · ${c.title}`, 'Contract');
+  res.json({ data: [...out.values()] });
+}));
+
 /**
  * Replace the Bill To snapshot of an invoice (choose another contact or correct a detail).
  * Issued invoices never change by themselves when the client profile changes; this is the explicit, audited way.

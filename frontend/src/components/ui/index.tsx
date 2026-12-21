@@ -7,7 +7,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as Tabs from '@radix-ui/react-tabs';
 import * as Menu from '@radix-ui/react-dropdown-menu';
 import * as Popover from '@radix-ui/react-popover';
-import { X, Loader2, Inbox, AlertTriangle, ChevronLeft, ChevronRight, ChevronDown, Check, Search } from 'lucide-react';
+import { X, Loader2, Inbox, AlertTriangle, ChevronLeft, ChevronRight, ChevronDown, Check, Search, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'outline';
@@ -146,7 +146,7 @@ Select.displayName = 'Select';
 export interface SelectOption { value: string; label: string; hint?: string }
 export function SearchableSelect({
   options, value, onChange, placeholder = 'Select…', searchPlaceholder = 'Search…',
-  id, disabled, clearable = true, onSearch, loading, className,
+  id, disabled, clearable = true, onSearch, loading, className, creatable,
 }: {
   options: SelectOption[];
   value: string;
@@ -159,10 +159,12 @@ export function SearchableSelect({
   onSearch?: (q: string) => void;
   loading?: boolean;
   className?: string;
+  /** Allow a typed value that is not in the list (shown as "Use …"). */
+  creatable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const selected = options.find((o) => o.value === value);
+  const selected = options.find((o) => o.value === value) ?? (creatable && value ? { value, label: value } : undefined);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return options;
@@ -219,12 +221,21 @@ export function SearchableSelect({
             />
           </div>
           <div className="max-h-60 overflow-y-auto">
+            {creatable && query.trim() && !options.some((o) => o.value === query.trim()) && (
+              <button
+                type="button"
+                onClick={() => { onChange(query.trim()); setOpen(false); handleSearch(''); }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm text-primary transition-colors hover:bg-muted sm:py-1.5"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" />Use “{query.trim()}”
+              </button>
+            )}
             {loading && !filtered.length ? (
               <div className="flex items-center justify-center py-4 text-xs text-subtle">
                 <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Loading…
               </div>
             ) : !filtered.length ? (
-              <div className="py-4 text-center text-xs text-subtle">No matches found</div>
+              creatable && query.trim() ? null : <div className="py-4 text-center text-xs text-subtle">No matches found</div>
             ) : (
               filtered.map((o) => {
                 const active = o.value === value;

@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { Plus, Trash2, FileDown, Link2, Eye, Pencil, Send } from 'lucide-react';
 import { api, get, post, put, download, newRequestKey, Paged } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { Badge, Button, Card, Confirm, DataTable, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SearchableSelect, Select, Skeleton, TabsBar, TabPanel, Textarea, statusTone } from '@/components/ui';
+import { Badge, Button, Card, Confirm, DataTable, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SearchableSelect, Select, SelectOption, Skeleton, TabsBar, TabPanel, Textarea, statusTone } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
 import { ResourceListPage, RecordDeleteButtons } from '@/modules/resources/ResourcePages';
 import { AccountSelect, LineItemsEditor, LineItem, CUSTOM_CREATE } from '@/modules/resources/customCreate';
@@ -174,6 +174,7 @@ export function NewInvoicePage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(!editId);
   const existing = useQuery({ queryKey: ['invoice', String(editId)], enabled: !!editId, queryFn: () => get<{ data: any }>(`/finance/invoices/${editId}`) });
+  const refs = useQuery({ queryKey: ['finance-references', f.clientId], queryFn: () => get<{ data: SelectOption[] }>('/finance/references', { clientId: f.clientId ?? undefined }), staleTime: 60_000 });
   useEffect(() => {
     const inv = existing.data?.data;
     if (!inv || loaded) return;
@@ -193,16 +194,23 @@ export function NewInvoicePage() {
 
   const payload = (mode: 'DRAFT' | 'PRO_FORMA' | 'ISSUED') => ({
     ...f, mode, revenueAccount: f.revenueAccount || undefined, projectId: f.projectId ?? undefined, billingItemId: f.billingItemId ?? undefined,
-    items: items.map((i) => ({ ...i, taxRate: i.taxRate || undefined, kind: i.kind ?? 'service', accountCode: i.kind === 'ad_funds' ? null : i.accountCode || null })),
+    items: items.map((i) => ({ ...i, unitPrice: i.unitPrice.trim().replace(/,/g, ''), discount: (i.discount || '0').trim().replace(/,/g, ''), quantity: i.quantity.trim(), taxRate: i.taxRate || undefined, kind: i.kind ?? 'service', accountCode: i.kind === 'ad_funds' ? null : i.accountCode || null })),
     contactId: contactId ?? undefined, billing: Object.keys(overrides).length ? overrides : undefined, requestKey: key,
   });
   const run = async (label: string, fn: () => Promise<void>) => { setBusy(label); try { await fn(); } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); } };
-  const preview = () => run('preview', async () => {
-    const res = await api<Response>('/finance/invoices/preview-pdf', { method: 'POST', body: payload(status === 'PRO_FORMA' ? 'PRO_FORMA' : editId ? 'DRAFT' : 'ISSUED'), raw: true });
-    const url = URL.createObjectURL(await res.blob());
-    window.open(url, '_blank', 'noopener');
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  });
+  // Open the tab during the click: browsers block window.open() called after an await.
+  const preview = () => {
+    const w = window.open('', '_blank');
+    return run('preview', async () => {
+      try {
+        const res = await api<Response>('/finance/invoices/preview-pdf', { method: 'POST', body: payload(status === 'PRO_FORMA' ? 'PRO_FORMA' : editId ? 'DRAFT' : 'ISSUED'), raw: true });
+        const url = URL.createObjectURL(await res.blob());
+        if (w) w.location.href = url;
+        else { const a = document.createElement('a'); a.href = url; a.download = 'invoice-preview.pdf'; a.click(); }
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      } catch (e) { w?.close(); throw e; }
+    });
+  };
   const save = (mode: 'DRAFT' | 'PRO_FORMA') => run(mode, async () => {
     const r = editId ? await put<{ data: { id: number; number: string } }>(`/finance/invoices/${editId}`, payload(mode)) : await post<{ data: { id: number; number: string } }>('/finance/invoices', payload(mode));
     toast.success(`${mode === 'DRAFT' ? 'Draft' : 'Pro forma'} ${r.data.number} saved. Nothing was posted to the ledger.`);
@@ -216,7 +224,15 @@ export function NewInvoicePage() {
     toast.success('Invoice issued and posted');
     nav(`/finance/invoices/${invId}`);
   });
-  const ready = !!f.clientId && f.description.trim().length >= 3 && items.every((i) => i.description.trim() && Number(i.unitPrice) >= 0 && i.unitPrice !== '');
+  const missing = [
+    !f.clientId && 'choose a client',
+    f.description.trim().length < 3 && 'enter a description (at least 3 characters)',
+    items.some((i) => !i.description.trim()) && 'give every line a description',
+    items.some((i) => i.unitPrice.trim() === '' || !/^\d+(\.\d{1,2})?$/.test(i.unitPrice.trim().replace(/,/g, ''))) && 'enter a unit price on every line (numbers only, e.g. 15000.00)',
+    items.some((i) => !/^\d+(\.\d{1,3})?$/.test(i.quantity.trim())) && 'enter a valid quantity on every line',
+  ].filter(Boolean) as string[];
+  /** Buttons stay clickable; when something is missing they say what instead of silently doing nothing. */
+  const guard = (fn: () => void) => () => { if (busy) return; if (missing.length) { toast.error(`Before saving, ${missing.join(', ')}.`); return; } fn(); };
   return (
     <div className="max-w-5xl space-y-4">
       <PageHeader title={editId ? `Edit ${existing.data?.data?.number ?? 'invoice'}` : 'New invoice'} description={editId ? (status === 'PRO_FORMA' ? 'Pro forma invoice · not posted' : 'Draft · not posted') : undefined} breadcrumbs={<Link to="/finance/invoices" className="text-xs text-subtle hover:underline">Invoices</Link>} />
@@ -231,17 +247,18 @@ export function NewInvoicePage() {
           {f.clientId && <div className="sm:col-span-3"><BillToPanel clientId={f.clientId} contactId={contactId} setContactId={(c) => { setContactId(c); }} overrides={overrides} setOverrides={setOverrides} /></div>}
           <div className="sm:col-span-3"><Field label="Description" required><Input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field></div>
           <Field label="Service period"><Input value={f.servicePeriod} onChange={(e) => setF({ ...f, servicePeriod: e.target.value })} /></Field>
-          <Field label="Agreement / project ref"><Input value={f.projectRef} onChange={(e) => setF({ ...f, projectRef: e.target.value })} /></Field>
+          <Field label="Agreement / project ref" help="Pick a project, trial or contract reference, or type your own"><SearchableSelect creatable value={f.projectRef} onChange={(v) => setF({ ...f, projectRef: v })} placeholder="Select reference…" searchPlaceholder="Search or type a reference…" loading={refs.isLoading} options={refs.data?.data ?? []} /></Field>
           <Field label="Overall discount"><Input inputMode="decimal" value={f.discount} onChange={(e) => setF({ ...f, discount: e.target.value })} /></Field>
         </div>
         <div className="mt-4"><LineItemsEditor items={items} onChange={setItems} allocation={{ defaultAccountLabel: f.revenueAccount ? `default revenue account ${f.revenueAccount}` : 'the default revenue account' }} /></div>
         <div className="mt-3"><Field label="Payment terms" help="Several paragraphs are fine: the PDF grows the section and moves bank details down."><Textarea rows={4} value={f.paymentTerms} onChange={(e) => setF({ ...f, paymentTerms: e.target.value })} /></Field></div>
         <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
           <p className="mr-auto text-xs text-subtle">Drafts and pro formas are not posted to the ledger and keep the invoice number sequence untouched until issued.</p>
-          <Button variant="ghost" loading={busy === 'preview'} disabled={!ready || !!busy} onClick={preview}><Eye className="h-4 w-4" />Preview PDF</Button>
-          <Button variant="outline" loading={busy === 'DRAFT'} disabled={!ready || !!busy} onClick={() => save('DRAFT')}>Save draft</Button>
-          <Button variant="outline" loading={busy === 'PRO_FORMA'} disabled={!ready || !!busy} onClick={() => save('PRO_FORMA')}>Save as pro forma</Button>
-          <Button loading={busy === 'issue'} disabled={!ready || !!busy} onClick={issue}>Issue invoice</Button>
+          {missing.length > 0 && <p className="w-full text-right text-xs text-warning">To continue: {missing.join(' · ')}</p>}
+          <Button variant="ghost" loading={busy === 'preview'} disabled={!!busy} onClick={guard(preview)}><Eye className="h-4 w-4" />Preview PDF</Button>
+          <Button variant="outline" loading={busy === 'DRAFT'} disabled={!!busy} onClick={guard(() => save('DRAFT'))}>Save draft</Button>
+          <Button variant="outline" loading={busy === 'PRO_FORMA'} disabled={!!busy} onClick={guard(() => save('PRO_FORMA'))}>Save as pro forma</Button>
+          <Button loading={busy === 'issue'} disabled={!!busy} onClick={guard(issue)}>Issue invoice</Button>
         </div>
       </Card>
     </div>
