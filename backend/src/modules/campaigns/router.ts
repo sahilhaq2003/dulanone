@@ -15,7 +15,7 @@ import {
   trialDay, decisionDeadline, trialSchedule, fallbackFinalCheck, activationBlockers, paymentUsd, MIN_TRIAL_AD_BUDGET_USD, DEFAULT_DELIVERABLES, DELIVERABLE_STATUSES, REEL_OPTIONS,
   CLOSED_TRIAL_STATUSES, CLOSURE_REASONS, REPORT_METRICS, effectiveTrialStatus, addDays, Deliverable,
 } from '@dulan/domain';
-import { prisma, route, intParam, notFound, badRequest, conflict, forbidden, unprocessable, dateOnly, ymd, Prisma } from '../../lib/core.js';
+import { prisma, route, intParam, notFound, badRequest, conflict, forbidden, unprocessable, dateOnly, ymd, Prisma, AppError } from '../../lib/core.js';
 import { audit, activity, nextNumber, notify, usersWithPermission } from '../../lib/services.js';
 import { currentUser, can, assertCan, staffOnly, scope, AuthUser } from '../../middleware/auth.js';
 import { resourceDef, scopeWhere } from '../resources/router.js';
@@ -389,21 +389,90 @@ campaignsRouter.post('/campaign-leads/:id/status', route(async (req, res) => {
   res.json({ data: updated });
 }));
 
+// ------------------------------------------------------------------ lead ownership (single and bulk)
+const BULK_REASSIGN_MAX = 1000;
+const canReassignLeads = (u: AuthUser) => can(u, 'campaigns.manage') || can(u, 'sales.deals.manage');
+
+/** The new owner must be active staff who can work this campaign (campaigns.view, and access if it is locked). */
+async function assignableOwner(c: { id: number; locked: boolean; ownerId: number | null }, ownerId: number) {
+  const owner = await prisma.user.findFirst({ where: { id: ownerId, active: true, kind: 'STAFF' }, select: { id: true, name: true, role: { select: { permissions: { select: { permission: true } } } } } });
+  if (!owner) throw badRequest('Choose an active staff member.');
+  const perms = owner.role.permissions.map((p) => p.permission);
+  const admin = perms.includes('*');
+  if (!admin && !perms.includes('campaigns.view')) throw unprocessable(`${owner.name} cannot open campaigns. Choose a user with access to Campaigns.`);
+  if (c.locked && !admin && c.ownerId !== owner.id && !(await prisma.campaignAccess.count({ where: { campaignId: c.id, userId: owner.id } }))) throw unprocessable(`This campaign is locked and ${owner.name} has no access to it. Grant access first.`);
+  return { id: owner.id, name: owner.name };
+}
+
+/**
+ * Moves one lead to a new owner. Lead details, status, deadlines, next action,
+ * campaign, call/WhatsApp history and past meetings are untouched; the open
+ * follow-up work that belongs to the owner moves with it: the trial's sales
+ * ownership and calls still to come that the previous owner organised. The
+ * owner check makes concurrent changes fail instead of overwriting them.
+ */
+async function transferLeadOwnership(tx: Prisma.TransactionClient, lead: { id: number; ownerId: number | null }, owner: { id: number; name: string }, by: AuthUser, reason: string | null, ip: string | undefined, bulk?: { count: number }) {
+  const moved = await tx.lead.updateMany({ where: { id: lead.id, ownerId: lead.ownerId }, data: { ownerId: owner.id } });
+  if (moved.count !== 1) throw new AppError(409, 'OWNER_CHANGED', 'A selected lead changed owner while you were reassigning. Refresh and try again.', { leadIds: [lead.id] });
+  const trials = lead.ownerId == null ? { count: 0 } : await tx.trialEnrollment.updateMany({ where: { leadId: lead.id, salesOwnerId: lead.ownerId }, data: { salesOwnerId: owner.id } });
+  const calls = lead.ownerId == null ? { count: 0 } : await tx.meeting.updateMany({ where: { leadId: lead.id, organizerId: lead.ownerId, startAt: { gte: new Date() } }, data: { organizerId: owner.id } });
+  await activity(tx, 'lead', lead.id, by.id, `Reassigned to ${owner.name}${bulk ? ` (bulk reassignment of ${bulk.count} leads)` : ''}${reason ? `: ${reason}` : ''}`, 'assignment', { from: lead.ownerId, to: owner.id, bulk: !!bulk });
+  await audit(tx, by.id, 'campaigns.lead_assign', 'leads', lead.id, { from: lead.ownerId, to: owner.id, by: by.id, at: new Date().toISOString(), reason, bulk: !!bulk, movedTrials: trials.count, movedCalls: calls.count }, ip);
+  return { trials: trials.count, calls: calls.count };
+}
+
 campaignsRouter.post('/campaign-leads/:id/assign', route(async (req, res) => {
   const u = currentUser(req);
-  if (!can(u, 'campaigns.manage') && !can(u, 'sales.deals.manage')) throw forbidden('Only managers can reassign leads.');
+  if (!canReassignLeads(u)) throw forbidden('Only managers can reassign leads.');
   const lead = await loadLead(u, intParam(req.params.id));
   const b = z.object({ ownerId: z.number().int().positive(), reason: z.string().trim().min(3).max(2000) }).parse(req.body);
-  const owner = await prisma.user.findFirst({ where: { id: b.ownerId, active: true, kind: 'STAFF' }, select: { id: true, name: true } });
-  if (!owner) throw badRequest('Choose an active staff member.');
-  await prisma.$transaction(async (tx) => {
-    await tx.lead.update({ where: { id: lead.id }, data: { ownerId: owner.id } });
-    if (lead.campaignId) await tx.trialEnrollment.updateMany({ where: { leadId: lead.id, salesOwnerId: lead.ownerId }, data: { salesOwnerId: owner.id } });
-    await activity(tx, 'lead', lead.id, u.id, `Reassigned to ${owner.name}: ${b.reason}`, 'assignment', { from: lead.ownerId, to: owner.id });
-    await audit(tx, u.id, 'campaigns.lead_assign', 'leads', lead.id, { from: lead.ownerId, to: owner.id, reason: b.reason }, req.ip);
-  });
-  await notify({ userIds: [owner.id], type: 'lead.assigned', title: `Lead assigned to you: ${lead.name}`, body: b.reason, entityType: 'lead', entityId: lead.id, link: `/campaigns/${lead.campaignId}?tab=leads&lead=${lead.id}` });
+  const owner = await assignableOwner(lead.campaign, b.ownerId);
+  if (owner.id === lead.ownerId) throw badRequest(`${owner.name} already owns this lead.`);
+  await prisma.$transaction((tx) => transferLeadOwnership(tx, lead, owner, u, b.reason, req.ip));
+  await notify({ userIds: [owner.id].filter((x) => x !== u.id), type: 'lead.assigned', title: `Lead assigned to you: ${lead.name}`, body: b.reason, entityType: 'lead', entityId: lead.id, link: `/campaigns/${lead.campaignId}?tab=leads&lead=${lead.id}` });
   res.json({ ok: true });
+}));
+
+/**
+ * Bulk reassignment from the campaign leads table. The client sends each
+ * selected lead with the owner it showed; if any owner changed since, nothing
+ * is saved (409 OWNER_CHANGED lists them) so the user can review. All leads
+ * move in one transaction: either every lead is reassigned or none is.
+ */
+campaignsRouter.post('/campaigns/:id/leads/reassign', route(async (req, res) => {
+  const u = currentUser(req);
+  if (!canReassignLeads(u)) throw forbidden('Only managers can reassign leads.');
+  const c = await loadCampaign(u, intParam(req.params.id));
+  const b = z.object({
+    leads: z.array(z.object({ id: z.number().int().positive(), ownerId: z.number().int().positive().nullable() })).min(1, 'Select at least one lead.').max(BULK_REASSIGN_MAX, `Reassign at most ${BULK_REASSIGN_MAX} leads at a time.`),
+    ownerId: z.number().int().positive(), reason: z.string().trim().max(2000).optional(),
+  }).parse(req.body);
+  const owner = await assignableOwner(c, b.ownerId);
+  const expected = new Map(b.leads.map((l) => [l.id, l.ownerId]));
+  const leads = await prisma.lead.findMany({ where: { AND: [scopeWhere(leadDef, u, 'leads.view') as Prisma.LeadWhereInput, { id: { in: [...expected.keys()] }, campaignId: c.id, archived: false }] }, select: { id: true, name: true, ownerId: true } });
+  if (leads.length !== expected.size) throw notFound(`${expected.size - leads.length} of the selected leads are no longer in this campaign or not visible to you. Refresh and select again.`);
+  const changed = leads.filter((l) => l.ownerId !== expected.get(l.id));
+  if (changed.length) throw new AppError(409, 'OWNER_CHANGED', `${changed.length === 1 ? `“${changed[0].name}” has` : `${changed.length} leads have`} changed owner since you selected ${changed.length === 1 ? 'it' : 'them'}. Review the refreshed list and confirm again.`, { leadIds: changed.map((l) => l.id) });
+  const toMove = leads.filter((l) => l.ownerId !== owner.id);
+  const reason = b.reason || null;
+  const totals = { trials: 0, calls: 0 };
+  if (toMove.length) {
+    await prisma.$transaction(async (tx) => {
+      for (const l of toMove) {
+        const r = await transferLeadOwnership(tx, l, owner, u, reason, req.ip, { count: toMove.length });
+        totals.trials += r.trials; totals.calls += r.calls;
+      }
+      await audit(tx, u.id, 'campaigns.leads_bulk_assign', 'sales-campaigns', c.id, { to: owner.id, leads: toMove.map((l) => ({ id: l.id, from: l.ownerId })), reason, ...totals }, req.ip);
+    }, { timeout: 60_000 });
+    // One summary notification per person instead of one per lead.
+    const link = `/campaigns/${c.id}?tab=leads`;
+    const names = (ls: typeof toMove) => `${ls.slice(0, 3).map((l) => l.name).join(', ')}${ls.length > 3 ? ` and ${ls.length - 3} more` : ''}`;
+    if (owner.id !== u.id) await notify({ userIds: [owner.id], type: 'lead.assigned', title: toMove.length === 1 ? `Lead assigned to you: ${toMove[0].name}` : `${toMove.length} leads assigned to you in ${c.name}`, body: `${names(toMove)}. Reassigned by ${u.name}${reason ? `: ${reason}` : '.'}`, entityType: 'lead', entityId: toMove.length === 1 ? toMove[0].id : undefined, link: toMove.length === 1 ? `${link}&lead=${toMove[0].id}` : link });
+    const byPrev = new Map<number, typeof toMove>();
+    for (const l of toMove) if (l.ownerId && l.ownerId !== u.id) byPrev.set(l.ownerId, [...(byPrev.get(l.ownerId) ?? []), l]);
+    for (const [prev, ls] of byPrev) await notify({ userIds: [prev], type: 'lead.reassigned', title: `${ls.length === 1 ? `${ls[0].name} was` : `${ls.length} of your leads were`} reassigned to ${owner.name}`, body: `${names(ls)} in ${c.name}. By ${u.name}${reason ? `: ${reason}` : '.'}`, link });
+  }
+  res.json({ data: { reassigned: toMove.length, skipped: leads.length - toMove.length, owner, ...totals } });
 }));
 
 // ------------------------------------------------------------------ trials
@@ -849,7 +918,7 @@ campaignsRouter.get('/campaign-leads/:id', route(async (req, res) => {
   const full = await prisma.lead.findUnique({ where: { id: lead.id }, select: LEAD_SELECT });
   const timeline = await prisma.activity.findMany({ where: { entityType: 'lead', entityId: lead.id }, include: { user: { select: { name: true } } }, orderBy: { createdAt: 'desc' }, take: 100 });
   const names = await userNames([lead.ownerId]);
-  res.json({ data: { ...withNext(full!, lead.campaign.settings), ownerName: lead.ownerId ? names[lead.ownerId] : null, campaign: { id: lead.campaign.id, name: lead.campaign.name, kind: lead.campaign.kind }, timeline: timeline.map((a) => ({ id: a.id, at: a.createdAt, kind: a.kind, body: a.body, user: a.user?.name ?? 'System' })), canManage: can(u, 'campaigns.manage') || can(u, 'sales.deals.manage'), canReopen: can(u, 'campaigns.manage') || can(u, 'trials.close') } });
+  res.json({ data: { ...withNext(full!, lead.campaign.settings), ownerName: lead.ownerId ? names[lead.ownerId] : null, campaign: { id: lead.campaign.id, name: lead.campaign.name, kind: lead.campaign.kind }, timeline: timeline.map((a) => ({ id: a.id, at: a.createdAt, kind: a.kind, body: a.body, user: a.user?.name ?? 'System' })), canManage: canReassignLeads(u), canReopen: can(u, 'campaigns.manage') || can(u, 'trials.close') } });
 }));
 
 export { seesAllTrials };

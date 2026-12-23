@@ -4,7 +4,7 @@
  * packages & scripts, settings). Trial-only sections appear only in trial
  * campaigns. Built mobile-first: lists render as cards on small screens.
  */
-import { ReactNode, useMemo, useState } from 'react';
+import { ReactNode, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -15,7 +15,7 @@ import {
 import { RESOURCE_MAP, LEAD_CAMPAIGN_STATUSES, CLOSED_LEAD_STATUSES } from '@dulan/domain';
 import { get, post, put, download, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, Select, Sheet, Skeleton, TabsBar, TabPanel, Textarea, statusTone } from '@/components/ui';
+import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, Pagination, Select, Sheet, Skeleton, TabsBar, TabPanel, Textarea, statusTone } from '@/components/ui';
 import { ResourceForm, RefSelect } from '@/modules/resources/ResourceForm';
 import { RecordDeleteButtons } from '@/modules/resources/ResourcePages';
 import { cn, money, fmtDate, fmtDateTime, toLocalInput, fromLocalInput, today, addDays } from '@/lib/utils';
@@ -42,24 +42,46 @@ export async function copyText(text: string, label = 'Copied to clipboard') {
 const errMsg = (e: unknown) => (e as Error).message;
 const kindLabel = (k: string) => (k === 'trial' ? '14-day trial' : 'Industry campaign');
 
-function ResponsiveList<T>({ rows, loading, empty, desktop, mobile, onClick }: { rows: T[]; loading?: boolean; empty: ReactNode; desktop: { header: string; cell: (r: T) => ReactNode; className?: string }[]; mobile: (r: T) => ReactNode; onClick?: (r: T) => void }) {
+/** Row checkbox; `indeterminate` shows a partly selected page in the header. */
+function SelectBox({ checked, indeterminate, onChange, label }: { checked: boolean; indeterminate?: boolean; onChange: () => void; label: string }) {
+  return (
+    <input type="checkbox" aria-label={label} checked={checked} onChange={onChange} onClick={(e) => e.stopPropagation()}
+      ref={(el) => { if (el) el.indeterminate = !!indeterminate && !checked; }}
+      className="h-4 w-4 cursor-pointer rounded border-border accent-[rgb(var(--primary))]" />
+  );
+}
+interface RowSelection<T> { isSelected: (r: T) => boolean; toggle: (r: T) => void; label: (r: T) => string; header: { checked: boolean; indeterminate: boolean; toggle: () => void; label: string } }
+
+function ResponsiveList<T>({ rows, loading, empty, desktop, mobile, onClick, select }: { rows: T[]; loading?: boolean; empty: ReactNode; desktop: { header: string; cell: (r: T) => ReactNode; className?: string }[]; mobile: (r: T) => ReactNode; onClick?: (r: T) => void; select?: RowSelection<T> }) {
   if (loading) return <div className="space-y-2">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-16" />)}</div>;
   if (!rows.length) return <div className="rounded-lg border border-border bg-surface">{empty}</div>;
   return (
     <>
       <div className="hidden overflow-x-auto rounded-lg border border-border bg-surface md:block">
         <table className="w-full text-sm">
-          <thead className="border-b border-border bg-muted/50 text-xs text-subtle"><tr>{desktop.map((c) => <th key={c.header} className="whitespace-nowrap px-3 py-2 text-left font-medium">{c.header}</th>)}</tr></thead>
+          <thead className="border-b border-border bg-muted/50 text-xs text-subtle"><tr>
+            {select && <th className="w-8 py-2 pl-3 pr-0 text-left font-medium"><SelectBox {...select.header} onChange={select.header.toggle} /></th>}
+            {desktop.map((c) => <th key={c.header} className="whitespace-nowrap px-3 py-2 text-left font-medium">{c.header}</th>)}
+          </tr></thead>
           <tbody>{rows.map((r, i) => (
-            <tr key={i} onClick={onClick ? () => onClick(r) : undefined} className={cn('border-b border-border last:border-0', onClick && 'cursor-pointer hover:bg-muted/40')}>
+            <tr key={i} onClick={onClick ? () => onClick(r) : undefined} className={cn('border-b border-border last:border-0', onClick && 'cursor-pointer hover:bg-muted/40', select?.isSelected(r) && 'bg-primary/10 hover:bg-primary/15')}>
+              {select && <td className="w-8 py-3 pl-3 pr-0 align-top" onClick={(e) => { e.stopPropagation(); select.toggle(r); }}><SelectBox checked={select.isSelected(r)} onChange={() => select.toggle(r)} label={select.label(r)} /></td>}
               {desktop.map((c) => <td key={c.header} className={cn('px-3 py-2.5 align-top', c.className)}>{c.cell(r)}</td>)}
             </tr>
           ))}</tbody>
         </table>
       </div>
-      <div className="space-y-2 md:hidden">{rows.map((r, i) => (
-        <button key={i} type="button" onClick={onClick ? () => onClick(r) : undefined} className="block w-full rounded-lg border border-border bg-surface p-3 text-left text-sm shadow-sm active:bg-muted/50">{mobile(r)}</button>
-      ))}</div>
+      <div className="space-y-2 md:hidden">
+        {select && <label className="flex items-center gap-2 px-1 text-xs text-subtle"><SelectBox {...select.header} onChange={select.header.toggle} />{select.header.label}</label>}
+        {rows.map((r, i) => select ? (
+          <div key={i} className={cn('flex items-stretch rounded-lg border border-border bg-surface shadow-sm', select.isSelected(r) && 'border-primary/50 bg-primary/10')}>
+            <label className="flex shrink-0 items-start py-3 pl-3"><SelectBox checked={select.isSelected(r)} onChange={() => select.toggle(r)} label={select.label(r)} /></label>
+            <button type="button" onClick={onClick ? () => onClick(r) : undefined} className="block min-w-0 flex-1 rounded-lg p-3 text-left text-sm active:bg-muted/50">{mobile(r)}</button>
+          </div>
+        ) : (
+          <button key={i} type="button" onClick={onClick ? () => onClick(r) : undefined} className="block w-full rounded-lg border border-border bg-surface p-3 text-left text-sm shadow-sm active:bg-muted/50">{mobile(r)}</button>
+        ))}
+      </div>
     </>
   );
 }
@@ -228,15 +250,46 @@ function NextAction({ next, compact }: { next: any; compact?: boolean }) {
   );
 }
 
+/** Snapshot of a selected lead: the owner it showed when selected is sent back so the server can spot ownership changes. */
+type PickedLead = { id: number; name: string; referenceNo: string; ownerId: number | null; ownerName: string | null };
+const pickLead = (r: any): PickedLead => ({ id: r.id, name: r.name, referenceNo: r.referenceNo, ownerId: r.ownerId ?? null, ownerName: r.ownerName ?? null });
+const LEADS_PAGE_SIZE = 50;
+
 function LeadsTab({ campaign }: { campaign: any }) {
   const { can } = useAuth();
+  const qc = useQueryClient();
   const [sp, setSp] = useSearchParams();
-  const [filters, setFilters] = useState({ q: '', status: '', owner: '', track: '' });
+  const [filters, setFiltersState] = useState({ q: '', status: '', owner: '', track: '' });
+  const [page, setPage] = useState(1);
+  const setFilters = (f: typeof filters) => { setFiltersState(f); setPage(1); };
   const [adding, setAdding] = useState(false);
+  const [selected, setSelected] = useState<Map<number, PickedLead>>(new Map());
+  const [reassigning, setReassigning] = useState(false);
+  const canReassign = can('campaigns.manage') || can('sales.deals.manage');
   const leadId = sp.get('lead') ? Number(sp.get('lead')) : null;
   const openLead = (id: number | null) => { const n = new URLSearchParams(sp); if (id) n.set('lead', String(id)); else n.delete('lead'); setSp(n, { replace: true }); };
   const q = useQuery({ queryKey: ['campaign', campaign.id, 'leads', filters], queryFn: () => get<{ data: any[] }>(`/campaigns/${campaign.id}/leads`, filters) });
-  const rows = q.data?.data ?? [];
+  const rows = useMemo(() => q.data?.data ?? [], [q.data]);
+  const pages = Math.max(1, Math.ceil(rows.length / LEADS_PAGE_SIZE));
+  const pageRows = rows.slice((Math.min(page, pages) - 1) * LEADS_PAGE_SIZE, Math.min(page, pages) * LEADS_PAGE_SIZE);
+  // Keep the selection in step with the results: leads that no longer match the search/filters drop out.
+  useEffect(() => {
+    if (!q.data) return;
+    setSelected((cur) => {
+      if (!cur.size) return cur;
+      const ids = new Set(rows.map((r) => r.id));
+      const next = new Map([...cur].filter(([id]) => ids.has(id)));
+      return next.size === cur.size ? cur : next;
+    });
+  }, [q.data, rows]);
+  const toggle = (r: any) => setSelected((cur) => { const n = new Map(cur); if (n.has(r.id)) n.delete(r.id); else n.set(r.id, pickLead(r)); return n; });
+  const pageSelected = pageRows.filter((r) => selected.has(r.id)).length;
+  const pageAll = pageRows.length > 0 && pageSelected === pageRows.length;
+  const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
+  const togglePage = () => setSelected((cur) => { const n = new Map(cur); for (const r of pageRows) { if (pageAll) n.delete(r.id); else n.set(r.id, pickLead(r)); } return n; });
+  const selectAllFiltered = () => setSelected(new Map(rows.map((r) => [r.id, pickLead(r)])));
+  const clearSelection = () => setSelected(new Map());
+  const filtered = !!(filters.q || filters.status || filters.owner || filters.track);
   return (
     <div className="space-y-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
@@ -249,8 +302,26 @@ function LeadsTab({ campaign }: { campaign: any }) {
         {can('leads.create') && <Button className="sm:ml-auto" onClick={() => setAdding(true)} disabled={!campaign.acceptsIntake && !can('campaigns.manage')}><Plus className="h-4 w-4" />{campaign.kind === 'trial' ? 'Add screened applicant' : 'Add lead'}</Button>}
       </div>
       {campaign.kind === 'trial' && <p className="text-xs text-subtle">Only applicants that passed screening in Meta Leads Center are added here. Sequence: WhatsApp intro now → information pack after 1 day without reply → call 2 days after the pack → disqualify after a logged unanswered final call.</p>}
+      {canReassign && selected.size > 0 && (
+        <div role="toolbar" aria-label="Selected leads" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-primary/40 bg-primary/10 px-3 py-2 text-sm">
+          <span className="font-medium tabular">{selected.size} lead{selected.size === 1 ? '' : 's'} selected</span>
+          <span className="text-xs text-subtle">
+            {allSelected ? `All ${rows.length} ${filtered ? 'matching ' : ''}leads${pages > 1 ? ' across every page' : ''}.`
+              : pageAll && pages > 1 ? <>All {pageRows.length} on this page. <button type="button" className="font-medium text-primary hover:underline" onClick={selectAllFiltered}>Select all {rows.length} {filtered ? 'matching' : ''} leads</button></>
+              : pageSelected < selected.size ? `${pageSelected} on this page, ${selected.size - pageSelected} on other pages.` : null}
+          </span>
+          <div className="flex w-full gap-2 sm:ml-auto sm:w-auto">
+            <Button size="sm" variant="outline" onClick={clearSelection}><XCircle className="h-4 w-4" />Clear selection</Button>
+            <Button size="sm" onClick={() => setReassigning(true)}><UserCog className="h-4 w-4" />Reassign leads</Button>
+          </div>
+        </div>
+      )}
       {q.isError ? <ErrorState error={q.error} retry={() => q.refetch()} /> : (
-        <ResponsiveList rows={rows} loading={q.isLoading} onClick={(r) => openLead(r.id)}
+        <ResponsiveList rows={pageRows} loading={q.isLoading} onClick={(r) => openLead(r.id)}
+          select={canReassign ? {
+            isSelected: (r) => selected.has(r.id), toggle, label: (r) => `Select ${r.name}`,
+            header: { checked: pageAll, indeterminate: pageSelected > 0, toggle: togglePage, label: pages > 1 ? `Select all ${pageRows.length} on this page` : 'Select all' },
+          } : undefined}
           empty={<EmptyState title="No leads match" body={filters.q || filters.status ? 'Try clearing the filters.' : 'Add the first lead to this campaign.'} />}
           desktop={[
             { header: 'Lead', cell: (r) => <div><p className="font-medium">{r.name}</p><p className="text-xs text-subtle">{r.referenceNo} · {r.contactPerson ?? '—'}</p></div> },
@@ -267,6 +338,24 @@ function LeadsTab({ campaign }: { campaign: any }) {
             </div>
           )}
         />
+      )}
+      {pages > 1 && !q.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-subtle">
+          <span className="tabular">{(Math.min(page, pages) - 1) * LEADS_PAGE_SIZE + 1}–{Math.min(Math.min(page, pages) * LEADS_PAGE_SIZE, rows.length)} of {rows.length} leads</span>
+          <Pagination page={Math.min(page, pages)} pages={pages} onPage={setPage} />
+        </div>
+      )}
+      {canReassign && (
+        <BulkReassignModal open={reassigning} onOpenChange={setReassigning} campaign={campaign} leads={[...selected.values()]}
+          onConflict={async (ids) => {
+            // Someone changed these owners meanwhile: refresh the snapshots so the user sees the current owners before confirming again.
+            const fresh = (await q.refetch()).data?.data ?? [];
+            setSelected((cur) => { const n = new Map(cur); for (const id of ids) { const r = fresh.find((x) => x.id === id); if (r) n.set(id, pickLead(r)); else n.delete(id); } return n; });
+          }}
+          onDone={() => {
+            clearSelection(); setReassigning(false);
+            for (const key of [['campaign', campaign.id], ['campaign-lead'], ['campaigns'], ['role-dashboard'], ['dashboard'], ['pipeline']]) qc.invalidateQueries({ queryKey: key });
+          }} />
       )}
       <IntakeModal open={adding} onOpenChange={setAdding} campaign={campaign} onCreated={(id) => { setAdding(false); q.refetch(); openLead(id); }} />
       <LeadDrawer leadId={leadId} campaign={campaign} onClose={() => openLead(null)} onChanged={() => q.refetch()} />
@@ -343,6 +432,63 @@ function IntakeModal({ open, onOpenChange, campaign, onCreated }: { open: boolea
           </div>
         </div>
       )}
+    </Modal>
+  );
+}
+
+function BulkReassignModal({ open, onOpenChange, campaign, leads, onConflict, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; campaign: any; leads: PickedLead[]; onConflict: (ids: number[]) => Promise<void>; onDone: () => void }) {
+  const [owner, setOwner] = useState<number | null>(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [changedIds, setChangedIds] = useState<number[]>([]);
+  const close = () => { if (busy) return; setOwner(null); setReason(''); setChangedIds([]); onOpenChange(false); };
+  const owners = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const l of leads) m.set(l.ownerName ?? 'Unassigned', (m.get(l.ownerName ?? 'Unassigned') ?? 0) + 1);
+    return [...m].sort((a, b) => b[1] - a[1]);
+  }, [leads]);
+  const alreadyOwned = owner ? leads.filter((l) => l.ownerId === owner).length : 0;
+  const toMove = leads.length - alreadyOwned;
+  async function submit() {
+    if (busy || !owner || !leads.length || !toMove) return;
+    setBusy(true);
+    try {
+      const r = await post<{ data: { reassigned: number; skipped: number; owner: { name: string }; calls: number; trials: number } }>(`/campaigns/${campaign.id}/leads/reassign`, { leads: leads.map((l) => ({ id: l.id, ownerId: l.ownerId })), ownerId: owner, reason: reason.trim() || undefined });
+      const d = r.data;
+      const extra = [d.skipped ? `${d.skipped} already theirs` : '', d.calls ? `${d.calls} upcoming call${d.calls === 1 ? '' : 's'} moved` : '', d.trials ? `${d.trials} trial${d.trials === 1 ? '' : 's'} moved` : ''].filter(Boolean).join(' · ');
+      toast.success(`${d.reassigned} lead${d.reassigned === 1 ? '' : 's'} reassigned to ${d.owner.name}`, extra ? { description: extra } : undefined);
+      setOwner(null); setReason(''); setChangedIds([]);
+      onDone();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'OWNER_CHANGED') {
+        const ids = ((e.details as { leadIds?: number[] } | undefined)?.leadIds) ?? [];
+        setChangedIds(ids);
+        await onConflict(ids);
+      }
+      toast.error(errMsg(e));
+    } finally { setBusy(false); }
+  }
+  return (
+    <Modal open={open} onOpenChange={(o) => !o && close()} title={`Reassign ${leads.length} lead${leads.length === 1 ? '' : 's'}`}
+      description="Ownership, upcoming calls and trial sales ownership move to the new owner. Status, next actions, deadlines, call and WhatsApp history stay as they are."
+      footer={<><Button variant="outline" onClick={close} disabled={busy}>Cancel</Button><Button loading={busy} disabled={!owner || !leads.length || !toMove || busy} onClick={submit}>Confirm reassignment</Button></>}>
+      <div className="space-y-3">
+        <div>
+          <p className="mb-1 text-xs text-subtle">Current owners</p>
+          <div className="flex flex-wrap gap-1.5">{owners.map(([name, n]) => <Badge key={name} tone={name === 'Unassigned' ? 'warning' : 'neutral'}>{name} · {n}</Badge>)}</div>
+        </div>
+        <ul className="max-h-48 divide-y divide-border overflow-y-auto rounded-md border border-border text-sm" aria-label="Selected leads">
+          {leads.map((l) => (
+            <li key={l.id} className={cn('flex items-center justify-between gap-3 px-3 py-1.5', changedIds.includes(l.id) && 'bg-warning/10')}>
+              <span className="min-w-0"><span className="block truncate font-medium">{l.name}</span><span className="text-xs text-subtle">{l.referenceNo}</span></span>
+              <span className="shrink-0 text-right text-xs text-subtle">{changedIds.includes(l.id) && <span className="block font-medium text-warning">Owner changed</span>}{l.ownerName ?? 'Unassigned'}</span>
+            </li>
+          ))}
+        </ul>
+        <Field label="New owner" required help="Active staff with access to this campaign."><RefSelect resource="users" value={owner} onChange={setOwner} placeholder="Search users…" /></Field>
+        {owner && alreadyOwned > 0 && <p className="text-xs text-subtle">{alreadyOwned === leads.length ? 'This user already owns every selected lead. Choose someone else.' : `${alreadyOwned} selected lead${alreadyOwned === 1 ? ' is' : 's are'} already theirs and will be left unchanged.`}</p>}
+        <Field label="Reason or internal note"><Textarea value={reason} maxLength={2000} onChange={(e) => setReason(e.target.value)} placeholder="Optional, e.g. territory change, workload balancing…" /></Field>
+      </div>
     </Modal>
   );
 }
