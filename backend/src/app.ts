@@ -65,7 +65,10 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
-  app.use('/api/auth', limiter(15 * 60_000, 300), authRouter);
+  // Session checks run on every page load and an office often shares one IP address, so they get
+  // their own, higher limit. Sign-in and password endpoints keep the strict one.
+  const strictAuth = limiter(15 * 60_000, 300), sessionChecks = limiter(15 * 60_000, 3000);
+  app.use('/api/auth', (req, res, next) => (['/refresh', '/me'].includes(req.path) ? sessionChecks : strictAuth)(req, res, next), authRouter);
   app.use('/api', limiter(60_000, 600), authenticate);
   // Basic API timing for performance monitoring.
   app.use('/api', (req, res, next) => {

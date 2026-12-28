@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { AuthTransition } from '@/components/AuthTransition';
-import { Spinner, EmptyState } from '@/components/ui';
+import { Button, Spinner, EmptyState } from '@/components/ui';
 import { LoginPage, ResetPasswordPage, PublicPayPage } from '@/pages/auth';
 
 // Route-level code splitting: each area loads on first visit.
@@ -54,9 +54,17 @@ const P = {
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: (n, e) => n < 2 && !(e as { status?: number }).status?.toString().startsWith('4'), refetchOnWindowFocus: false } } });
 
 function Protected({ children, permission, staff }: { children: ReactNode; permission?: string; staff?: boolean }) {
-  const { me, loading, can } = useAuth();
+  const { me, loading, unavailable, retry, can } = useAuth();
   const loc = useLocation();
   if (loading) return <div className="flex h-full items-center justify-center"><Spinner /></div>;
+  // Not signed out, just unreachable: keep the page and reconnect instead of showing the login form.
+  if (!me && unavailable) return (
+    <div role="status" className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+      <p className="font-medium">Can't reach the server</p>
+      <p className="text-sm text-subtle">Reconnecting automatically. You do not need to sign in again.</p>
+      <Button onClick={retry}>Try now</Button>
+    </div>
+  );
   if (!me) return <Navigate to="/login" state={{ from: loc.pathname }} replace />;
   if (staff && me.kind === 'CLIENT') return <Navigate to="/portal" replace />;
   if (permission && !can(permission)) return <EmptyState title="No access" body="Your role does not include this area. Ask an administrator if you need it." />;

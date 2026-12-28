@@ -20,21 +20,35 @@ export const getToken = () => accessToken;
 export const setToken = (t: string | null) => { accessToken = t; listeners.forEach((l) => l(t)); };
 export const onTokenChange = (fn: (t: string | null) => void) => { listeners.add(fn); return () => listeners.delete(fn); };
 
-export async function refreshSession(): Promise<boolean> {
-  refreshing ??= (async () => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await fetch(`${API}/auth/refresh`, { method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'dulan-one' } });
+const RETRY_DELAYS = [400, 1000, 2000];
+/** Statuses that say nothing about whether the session is valid (another tab, rate limit, restart). */
+const isTemporary = (status: number) => status === 408 || status === 409 || status === 429 || status >= 500;
+
+async function requestRefresh(): Promise<boolean> {
+  for (let attempt = 0; ; attempt++) {
+    let status = 0; // 0 = no answer (offline, DNS, TLS, timeout)
+    try {
+      const r = await fetch(`${API}/auth/refresh`, { method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'dulan-one' }, signal: AbortSignal.timeout?.(15_000) });
       if (r.ok) { setToken((await r.json()).accessToken); return true; }
-      if (r.status !== 409) break; // 409 = another tab refreshed a moment ago; retry once with the new cookie
-      await new Promise((res) => setTimeout(res, 300));
-    }
-    setToken(null);
-    return false;
-  })().finally(() => { refreshing = null; });
-  return refreshing;
+      status = r.status;
+    } catch { /* no usable answer: temporary */ }
+    if (status !== 0 && !isTemporary(status)) { setToken(null); return false; }
+    // Retrying straight away would only prolong a rate limit.
+    if (status === 429 || attempt >= RETRY_DELAYS.length) throw new ApiError(status, 'SESSION_UNAVAILABLE', 'Cannot reach the server right now. Please try again in a moment.');
+    await new Promise((res) => setTimeout(res, RETRY_DELAYS[attempt]));
+  }
 }
 
-type Body = Record<string, unknown> | unknown[] | FormData | undefined;
+/**
+ * true = signed in, false = the server says there is no valid session.
+ * Throws when that could not be determined, so a network blip is never mistaken for a sign-out.
+ * Tabs take turns (Web Locks), so each one uses the newest refresh cookie.
+ */
+export async function refreshSession(): Promise<boolean> {
+  refreshing ??= (async () => (navigator.locks ? await navigator.locks.request('dulan-session-refresh', requestRefresh) : await requestRefresh()))()
+    .finally(() => { refreshing = null; });
+  return refreshing;
+}type Body = Record<string, unknown> | unknown[] | FormData | undefined;
 export interface RequestOptions { method?: string; body?: Body; query?: Record<string, unknown>; signal?: AbortSignal; raw?: boolean }
 
 function qs(query?: Record<string, unknown>): string {
@@ -54,7 +68,7 @@ export async function api<T = unknown>(path: string, opts: RequestOptions = {}, 
     headers: { ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}), ...(isForm || !opts.body ? {} : { 'Content-Type': 'application/json' }), 'X-Requested-With': 'dulan-one' },
     body: isForm ? (opts.body as FormData) : opts.body ? JSON.stringify(opts.body) : undefined,
   });
-  if (res.status === 401 && !retried && !path.startsWith('/auth/')) {
+  if (res.status === 401 && !retried && (path === '/auth/me' || !path.startsWith('/auth/'))) {
     if (await refreshSession()) return api<T>(path, opts, true);
   }
   if (opts.raw) {
