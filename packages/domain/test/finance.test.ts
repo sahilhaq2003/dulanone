@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   toMinor, fromMinor, formatMinor, percentOf, multiply, allocate, convertToBase, MoneyError,
-  validateJournal, calculateInvoice, invoicePosting, receiptPosting, outstanding, invoiceStatus, reversalLines, trialBalance, profitAndLoss, assertBalanced,
+  validateJournal, calculateInvoice, invoicePosting, receiptPosting, refundPosting, outstanding, invoiceStatus, reversalLines, trialBalance, profitAndLoss, assertBalanced,
   calculatePayroll, payrollPosting, AccountingError, AccountRef,
 } from '../src/index.js';
 
@@ -106,6 +106,29 @@ test('reversal lines cancel the original in the trial balance', () => {
   const orig = invoicePosting({ net: 1000, tax: 0 });
   const tb = trialBalance([...orig, ...reversalLines(orig)].map((l) => ({ account: l.account, debit: l.debit, credit: l.credit })));
   for (const v of tb.values()) assert.equal(v, 0);
+});
+
+test('refund: bank or personal account, then void, leaves only the money movement', () => {
+  const refs = new Map(accounts);
+  refs.set('1020', { code: '1020', type: 'ASSET', isBank: true, active: true });
+  refs.set('2400', { code: '2400', type: 'LIABILITY', isBank: false, active: true });
+  const invoice = invoicePosting({ net: 1000, tax: 180 });
+  const receipt = receiptPosting({ amount: 1180, bankAccount: refs.get('1010'), date: '2026-11-27', invoiceIssueDate: '2026-11-22', balance: 1180 });
+  const refund = (code: string, date = '2026-12-20') => refundPosting({ receiptLines: receipt, paidFrom: refs.get(code), date, receivedDate: '2026-11-27' }, refs);
+  const after = (code: string) => trialBalance([...invoice, ...receipt, ...refund(code), ...reversalLines(invoice)]);
+
+  assertBalanced(refund('2400'));
+  const personal = after('2400');
+  assert.equal(personal.get('1010'), 1180); // the company still holds the client's money
+  assert.equal(personal.get('2400'), -1180); // and owes it to the person who refunded
+  for (const code of ['1100', '4000', '2200']) assert.equal(personal.get(code), 0);
+  assert.equal(after('1010').get('1010'), 0);
+  assert.equal(after('1020').get('1020'), -1180); // refunded from another company account
+
+  assert.throws(() => refund('4000'), /Choose the bank account/);
+  assert.throws(() => refund('nope'), /Choose the bank account/);
+  assert.throws(() => refund('2200'), /reserved/);
+  assert.throws(() => refund('2400', '2026-11-26'), /before the payment/);
 });
 
 test('profit and loss from balances', () => {

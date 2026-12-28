@@ -220,6 +220,26 @@ run('Dulan One API (integration)', () => {
     expect(detail.body.data.status).toBe('PARTIAL');
   });
 
+  it('refund & void: a refund paid personally leaves the bank intact and credits the due-to account', async () => {
+    await prisma.account.create({ data: { code: '2400', name: 'Due to Director', type: 'LIABILITY' } });
+    const inv = await request(app).post('/api/finance/invoices').set(as('finance')).send({ clientId: ids.client, issueDate: '2026-12-01', dueDate: '2026-12-10', description: 'Refunded cycle', items: [{ description: 'Social media', quantity: '1', unitPrice: '1000' }], requestKey: key() });
+    const id = inv.body.data.id;
+    const refund = (body: object) => request(app).post(`/api/finance/invoices/${id}/refund-void`).set(as('finance')).send({ date: '2026-12-05', paidFrom: '2400', reason: 'Client left', ...body });
+    expect((await refund({})).status).toBe(400); // nothing paid yet
+    for (const amount of ['400', '600']) expect((await request(app).post(`/api/finance/invoices/${id}/receipts`).set(as('finance')).send({ amount, date: '2026-12-02', bankAccount: '1010', requestKey: key() })).status).toBe(201);
+    expect((await refund({ paidFrom: '4000' })).status).toBe(422);
+    expect((await refund({ date: '2026-12-01' })).status).toBe(422);
+    expect((await refund({})).status).toBe(200);
+    expect((await refund({})).status).toBe(409);
+    const detail = (await request(app).get(`/api/finance/invoices/${id}`).set(as('finance'))).body.data;
+    expect(detail.status).toBe('VOID');
+    expect(detail.receipts.every((r: { refunded: boolean }) => r.refunded)).toBe(true);
+    const due = await prisma.journalLine.aggregate({ where: { account: { code: '2400' } }, _sum: { credit: true, debit: true } });
+    expect(Number(due._sum.credit) - Number(due._sum.debit)).toBe(1000);
+    const tb = await request(app).get('/api/finance/reports/trial-balance').set(as('finance'));
+    expect(tb.body.totals.debit).toBe(tb.body.totals.credit);
+  });
+
   it('timers run on server time, block a second timer and lock submitted time', async () => {
     expect((await request(app).post('/api/time/timer/start').set(as('designer')).send({ description: 'Design' })).status).toBe(201);
     expect((await request(app).post('/api/time/timer/start').set(as('designer')).send({})).status).toBe(409);

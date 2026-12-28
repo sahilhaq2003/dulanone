@@ -356,10 +356,13 @@ export function Sheet({ open, onOpenChange, title, children, width = 'max-w-xl' 
 export function Confirm({ open, onOpenChange, title, body, confirmLabel = 'Confirm', danger, onConfirm, requireReason }: { open: boolean; onOpenChange: (o: boolean) => void; title: string; body: string; confirmLabel?: string; danger?: boolean; onConfirm: (reason: string) => Promise<unknown> | void; requireReason?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => { if (open) setError(''); }, [open]);
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title={title} footer={<><Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button><Button variant={danger ? 'danger' : 'primary'} loading={busy} disabled={requireReason && reason.trim().length < 3} onClick={async () => { setBusy(true); try { await onConfirm(reason); onOpenChange(false); } finally { setBusy(false); } }}>{confirmLabel}</Button></>}>
+    <Modal open={open} onOpenChange={onOpenChange} title={title} footer={<><Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button><Button variant={danger ? 'danger' : 'primary'} loading={busy} disabled={requireReason && reason.trim().length < 3} onClick={async () => { setBusy(true); setError(''); try { await onConfirm(reason); onOpenChange(false); } catch (e) { setError(e instanceof Error ? e.message : 'Something went wrong. Please try again.'); } finally { setBusy(false); } }}>{confirmLabel}</Button></>}>
       <p className="text-sm text-subtle">{body}</p>
       {requireReason && <div className="mt-3"><Field label="Reason" required><Textarea value={reason} onChange={(e) => setReason(e.target.value)} /></Field></div>}
+      {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
     </Modal>
   );
 }

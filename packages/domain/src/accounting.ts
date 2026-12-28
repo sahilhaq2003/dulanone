@@ -185,6 +185,28 @@ export function receiptPosting(
   return [debit(p.bankAccount.code, p.amount, tag), credit(acc.receivable, p.amount, tag)];
 }
 
+/**
+ * Refund of a receipt: Dr Receivable / Cr the account the money was refunded from.
+ * That is a cash / bank account, or a liability / equity account when someone paid the
+ * client personally (the company then owes them). The original receipt stays in the bank
+ * on its own date, so the ledger keeps matching the bank statement.
+ */
+export function refundPosting(
+  p: { receiptLines: PostingLine[]; paidFrom: AccountRef | undefined; date: string; receivedDate: string },
+  accounts: Map<string, AccountRef>,
+  acc: AccountMap = { ...DEFAULT_ACCOUNTS },
+): PostingLine[] {
+  const from = p.paidFrom;
+  if (!from || !from.active || !(from.isBank || from.type === 'LIABILITY' || from.type === 'EQUITY'))
+    throw new AccountingError('Choose the bank account, or the "due to" account of the person, that paid the refund.');
+  // System control accounts (payables, VAT, payroll…) have their own workflows.
+  if (!from.isBank && Object.values(acc).includes(from.code)) throw new AccountingError(`Account ${from.code} is reserved for another purpose. Choose an account such as "Due to Director".`);
+  if (p.date < p.receivedDate) throw new AccountingError('The refund cannot be dated before the payment was received.');
+  const isMoney = (l: PostingLine) => !!accounts.get(l.account)?.isBank;
+  if (!p.receiptLines.some(isMoney)) throw new AccountingError('This receipt has no cash / bank line, so it cannot be refunded automatically.');
+  return reversalLines(p.receiptLines).map((l) => (isMoney(l) ? { ...l, account: from.code } : l));
+}
+
 /** Trial balance per account: positive = debit balance. */
 export function trialBalance(lines: { account: string; debit: Minor; credit: Minor }[]): Map<string, Minor> {
   const m = new Map<string, Minor>();

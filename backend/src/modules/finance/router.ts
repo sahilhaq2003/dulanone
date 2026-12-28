@@ -6,7 +6,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
-  receiptPosting, invoiceStatus, outstanding, calculatePayroll, payrollPosting, trialBalance, profitAndLoss, allocate, toMinor, debit, credit, AccountType, REFERENCE_PREFIXES,
+  receiptPosting, refundPosting, invoiceStatus, outstanding, calculatePayroll, payrollPosting, trialBalance, profitAndLoss, allocate, toMinor, debit, credit, AccountType, REFERENCE_PREFIXES,
 } from '@dulan/domain';
 import { prisma, Tx, route, intParam, notFound, badRequest, conflict, forbidden, dec, toDec, dateOnly, ymd } from '../../lib/core.js';
 import { audit, notify, nextNumber, getSetting, setSetting } from '../../lib/services.js';
@@ -196,7 +196,9 @@ async function invoiceWithBalance(id: number) {
   const inv = await prisma.invoice.findUnique({ where: { id }, include: { client: { select: { id: true, name: true, referenceNo: true, email: true } }, project: { select: { id: true, name: true } }, items: true, receipts: { orderBy: { receivedDate: 'asc' } }, submissions: { orderBy: { createdAt: 'desc' } }, links: { where: { revoked: false }, select: { id: true, expiresAt: true, createdAt: true } } } });
   if (!inv) throw notFound();
   const paid = inv.receipts.filter((r) => !r.voidJournalId).reduce((a, r) => a + dec(r.amount), 0);
-  return { ...inv, paid: toDec(paid), balance: toDec(outstanding(dec(inv.total), inv.receipts.map((r) => ({ amount: dec(r.amount), voided: !!r.voidJournalId })))) };
+  const voidIds = inv.receipts.flatMap((r) => (r.voidJournalId ? [r.voidJournalId] : []));
+  const refundIds = new Set(voidIds.length ? (await prisma.journal.findMany({ where: { id: { in: voidIds }, kind: 'refund' }, select: { id: true } })).map((j) => j.id) : []);
+  return { ...inv, receipts: inv.receipts.map((r) => ({ ...r, refunded: !!r.voidJournalId && refundIds.has(r.voidJournalId) })), paid: toDec(paid), balance: toDec(outstanding(dec(inv.total), inv.receipts.map((r) => ({ amount: dec(r.amount), voided: !!r.voidJournalId })))) };
 }
 
 financeRouter.get('/finance/invoices/:id', route(async (req, res) => {
@@ -231,6 +233,48 @@ financeRouter.post('/finance/invoices/:id/void', route(async (req, res) => {
     if (inv.status === 'DRAFT' || inv.status === 'PRO_FORMA' || !inv.journalId) throw badRequest('Drafts and pro forma invoices are not posted; delete them instead of voiding.');
     if (inv.receipts.some((x) => !x.voidJournalId)) throw badRequest('Void the receipts on this invoice first.');
     const rev = await reverseJournal(tx, inv.journalId!, u.id, `Invoice ${inv.number} voided: ${reason}`);
+    return tx.invoice.update({ where: { id }, data: { status: 'VOID', voidJournalId: rev.id, billingItemId: null } });
+  });
+  res.json({ data: r });
+}));
+
+/**
+ * Full refund and void in one step. Each live receipt gets a refund journal (Dr receivable /
+ * Cr the account that paid the client back), then the invoice is reversed, all on the refund
+ * date. Unlike voiding a receipt, the original payment stays in the bank on its own date.
+ */
+financeRouter.post('/finance/invoices/:id/refund-void', route(async (req, res) => {
+  const u = currentUser(req);
+  assertCan(u, 'finance.invoices.manage');
+  assertCan(u, 'finance.receipts.manage');
+  const b = z.object({ date: isoDate, paidFrom: z.string().min(1).max(20), reference: z.string().trim().max(190).optional(), reason: z.string().trim().min(3).max(500) }).parse(req.body);
+  if (b.date > today()) throw badRequest('The refund date cannot be in the future.');
+  const id = intParam(req.params.id);
+  const r = await prisma.$transaction(async (tx) => {
+    await financeLock(tx);
+    await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${id} FOR UPDATE`;
+    const inv = await tx.invoice.findUnique({ where: { id }, include: { receipts: true } });
+    if (!inv) throw notFound();
+    if (inv.status === 'VOID') throw conflict('Invoice already voided.');
+    if (!inv.journalId) throw badRequest('Drafts and pro forma invoices are not posted; delete them instead of voiding.');
+    const live = inv.receipts.filter((x) => !x.voidJournalId);
+    if (!live.length) throw badRequest('There is no payment to refund on this invoice. Use Void instead.');
+    if (b.date < ymd(inv.issueDate)!) throw badRequest('The refund cannot be dated before the invoice.');
+    const { refs } = await accountMap(tx);
+    const acc = await configuredAccounts();
+    for (const rc of live) {
+      const orig = await tx.journal.findUniqueOrThrow({ where: { id: rc.journalId }, include: { lines: { include: { account: true } }, reversedBy: true } });
+      if (orig.reversedBy) throw conflict(`The payment journal ${orig.number ?? orig.id} has already been reversed.`);
+      const lines = refundPosting({
+        receiptLines: orig.lines.map((l) => ({ account: l.account.code, debit: dec(l.debit), credit: dec(l.credit), projectId: l.projectId, clientId: l.clientId })),
+        paidFrom: refs.get(b.paidFrom), date: b.date, receivedDate: ymd(rc.receivedDate)!,
+      }, refs, acc);
+      const j = await postJournal(tx, { date: b.date, description: `Refund — ${inv.number}: ${b.reason}`, reference: b.reference, kind: 'refund', lines, userId: u.id, clientId: inv.clientId, reversalOfId: orig.id, sourceType: 'invoice', sourceId: inv.id });
+      await tx.receipt.update({ where: { id: rc.id }, data: { voidJournalId: j.id } });
+    }
+    const rev = await reverseJournal(tx, inv.journalId, u.id, `Invoice ${inv.number} refunded and voided: ${b.reason}`, b.date);
+    const refunded = toDec(live.reduce((a, x) => a + dec(x.amount), 0));
+    await audit(tx, u.id, 'invoice.refunded_voided', 'invoice', id, { ...b, refunded }, req.ip);
     return tx.invoice.update({ where: { id }, data: { status: 'VOID', voidJournalId: rev.id, billingItemId: null } });
   });
   res.json({ data: r });
