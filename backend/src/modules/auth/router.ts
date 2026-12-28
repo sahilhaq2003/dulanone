@@ -85,8 +85,9 @@ authRouter.post('/refresh', route(async (req, res) => {
   if (!token) throw unauthorized();
   const row = await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(token) }, include: { user: true } });
   if (!row) throw unauthorized();
-  if (row.revokedAt && Date.now() - row.revokedAt.getTime() < 15_000) {
+  if (row.revokedAt && row.replacedBy && Date.now() - row.revokedAt.getTime() < 15_000) {
     // Another tab rotated this token a moment ago; the browser already holds the new cookie.
+    // Tokens revoked by logout or a security event have no replacement and get no grace period.
     throw new AppError(409, 'REFRESH_RACE', 'Session refreshed in another tab. Retry.');
   }
   if (row.revokedAt) {

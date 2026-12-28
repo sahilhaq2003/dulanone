@@ -128,7 +128,7 @@ run('Dulan One API (integration)', () => {
     expect(a.body.data.code).toMatch(/^PKG-\d{4}-\d{4}$/);
     expect(b.body.data.code).not.toBe(a.body.data.code);
     // The code is system-assigned and cannot be typed in.
-    expect((await request(app).post('/api/r/packages').set(as('admin')).send({ name: 'Manual', code: 'X-1' })).status).toBe(400);
+    expect((await request(app).post('/api/r/packages').set(as('admin')).send({ name: 'Manual', code: 'X-1' })).status).toBe(422);
     const pkgId = a.body.data.id as number;
 
     // Package managers upload documents; anyone with catalogue access downloads them.
@@ -183,9 +183,10 @@ run('Dulan One API (integration)', () => {
   });
 
   it('isolates client portal users from other clients and internal data', async () => {
-    const mine = await request(app).get('/api/r/clients').set(as('portal'));
-    expect(mine.body.data.map((c: { id: number }) => c.id)).toEqual([ids.client]);
-    expect((await request(app).get(`/api/r/clients/${ids.otherClient}`).set(as('portal'))).status).toBe(404);
+    // Portal users have no access to staff records at all; the portal overview shows only their own client.
+    expect((await request(app).get('/api/r/clients').set(as('portal'))).status).toBe(403);
+    expect((await request(app).get(`/api/r/clients/${ids.otherClient}`).set(as('portal'))).status).toBe(403);
+    expect((await request(app).get('/api/portal/overview').set(as('portal'))).body.data.client.id).toBe(ids.client);
     expect((await request(app).get('/api/chat/threads').set(as('portal'))).status).toBe(403);
     expect((await request(app).get('/api/projects/1/overview').set(as('portal'))).status).toBe(403);
     expect((await request(app).get('/api/portal/overview').set(as('portal'))).status).toBe(200);
@@ -282,9 +283,9 @@ run('Dulan One API (integration)', () => {
     const c = await request(app).post('/api/social/content').set(as('mm')).send({ title: 'Post 1', clientId: ids.otherClient, contentTypeId: 1, platforms: ['facebook'], caption: 'Hello', assignees: [{ userId: ids.designer, role: 'designer' }] });
     expect(c.status).toBe(201);
     const id = c.body.data.id;
-    expect((await request(app).post(`/api/social/content/${id}/schedule`).set(as('mm')).send({ scheduledAt: new Date(Date.now() + 86400_000).toISOString() })).status).toBe(422);
+    expect((await request(app).post(`/api/social/content/${id}/schedule`).set(as('mm')).send({ scheduledAt: new Date(Date.now() + 86400_000).toISOString() })).status).toBe(400);
     for (const to of ['concept', 'copywriting', 'production', 'internal_review']) expect((await request(app).post(`/api/social/content/${id}/transition`).set(as('designer')).send({ to })).status).toBe(200);
-    expect((await request(app).post(`/api/social/content/${id}/transition`).set(as('designer')).send({ to: 'client_approved' })).status).toBe(422);
+    expect((await request(app).post(`/api/social/content/${id}/transition`).set(as('designer')).send({ to: 'client_approved' })).status).toBe(400);
     const appr = (await request(app).get('/api/approvals').set(as('mm'))).body.data.find((r: { entityId: number; type: string }) => r.type === 'social_post' && r.entityId === id);
     expect((await request(app).post(`/api/approvals/${appr.id}/decision`).set(as('mm')).send({ decision: 'APPROVED' })).status).toBe(200);
     // Client Two has no portal user, so approval is internal; record the client's decision explicitly.

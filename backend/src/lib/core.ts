@@ -31,12 +31,15 @@ export const notFound = (m = 'Not found.') => new AppError(404, 'NOT_FOUND', m);
 export const conflict = (m: string) => new AppError(409, 'CONFLICT', m);
 export const unprocessable = (m: string, d?: unknown) => new AppError(422, 'UNPROCESSABLE', m, d);
 
+/** By name as well: @dulan/domain may load its own copy of zod, where instanceof fails. */
+const isZodError = (err: unknown): err is ZodError => err instanceof ZodError || (err instanceof Error && err.name === 'ZodError' && 'issues' in err);
+
 export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction): void {
   if (err instanceof AppError) {
     res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details } });
     return;
   }
-  if (err instanceof ZodError) {
+  if (isZodError(err)) {
     res.status(422).json({ error: { code: 'VALIDATION', message: 'Some fields are invalid.', details: err.flatten() } });
     return;
   }

@@ -613,7 +613,6 @@ campaignsRouter.post('/trials/:id/payment', route(async (req, res) => {
   if (t.paymentStatus === 'Verified') throw conflict('Finance already verified this payment.');
   const b = z.object({ currency: z.enum(['USD', 'LKR']), amount: money, fxRate: z.string().regex(/^\d+(\.\d{1,6})?$/).nullish(), paymentRef: z.string().trim().min(2).max(120), paymentDate: isoDate, notes: z.string().max(2000).nullish() }).parse(req.body);
   if (b.currency === 'LKR' && !b.fxRate) throw badRequest('Enter the agreed USD→LKR exchange rate for an LKR payment.');
-  const usd = paymentUsd({ currency: b.currency, amount: Number(b.amount), fxRate: b.fxRate ? Number(b.fxRate) : null });
   await prisma.$transaction(async (tx) => {
     await tx.trialEnrollment.update({ where: { id: t.id }, data: { paidCurrency: b.currency, paidAmount: b.amount, fxRate: b.fxRate ?? null, paymentRef: b.paymentRef, paymentDate: dateOnly(b.paymentDate), paymentNotes: b.notes ?? null, paymentStatus: 'Submitted', verifiedUsd: null, paymentVerifiedAt: null, paymentVerifiedById: null } });
     await activity(tx, 'client', t.clientId!, u.id, `Trial ad budget submitted for verification: ${b.currency} ${b.amount} (ref ${b.paymentRef})`, 'payment');
