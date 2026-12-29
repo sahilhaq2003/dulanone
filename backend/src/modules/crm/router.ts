@@ -36,9 +36,9 @@ crmRouter.get('/sales/pipeline', route(async (req, res) => {
   const [comm, campaigns] = await Promise.all([
     communicationSummaries('leadId', leads.map((l) => l.id)),
     // Names of locked campaigns stay hidden from people without access.
-    prisma.salesCampaign.findMany({ where: { AND: [{ id: { in: [...new Set(leads.map((l) => l.campaignId).filter((x): x is number => !!x))] } }, campaignAccessWhere(u)] }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.salesCampaign.findMany({ where: { AND: [{ id: { in: [...new Set(leads.map((l) => l.campaignId).filter((x): x is number => !!x))] } }, campaignAccessWhere(u)] }, select: { id: true, name: true, color: true }, orderBy: { name: 'asc' } }),
   ]);
-  const campaignName = new Map(campaigns.map((c) => [c.id, c.name]));
+  const campaignById = new Map(campaigns.map((c) => [c.id, c]));
   const open = leads.filter((l) => !stages.find((s) => s.id === l.stageId)?.isWon && !stages.find((s) => s.id === l.stageId)?.isLost);
   const value = weightedPipeline(open.map((l) => ({ value: dec(l.budget), probability: l.winProbability ?? stages.find((s) => s.id === l.stageId)?.probability ?? 0 })));
   const won = leads.filter((l) => stages.find((s) => s.id === l.stageId)?.isWon).length;
@@ -46,7 +46,7 @@ crmRouter.get('/sales/pipeline', route(async (req, res) => {
   const rows = leads.map(({ introSentAt, ...l }) => {
     const c = comm.get(l.id)!;
     // Introductions logged before outreach records existed.
-    return { ...l, campaign: l.campaignId ? { id: l.campaignId, name: campaignName.get(l.campaignId) ?? 'Restricted campaign' } : null, comm: { ...c, whatsapp: c.whatsapp ?? introSentAt?.toISOString() ?? null } };
+    return { ...l, campaign: l.campaignId ? campaignById.get(l.campaignId) ?? { id: l.campaignId, name: 'Restricted campaign', color: null } : null, comm: { ...c, whatsapp: c.whatsapp ?? introSentAt?.toISOString() ?? null } };
   });
   res.json({ data: { stages, leads: rows }, metrics: { weightedValue: toDec(value), openLeads: open.length, won, lost, conversionPct: conversionRate(won, won + lost) } });
 }));

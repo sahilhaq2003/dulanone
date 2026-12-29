@@ -21,6 +21,7 @@ import { ResourceForm, RefSelect } from '@/modules/resources/ResourceForm';
 import { RecordDeleteButtons } from '@/modules/resources/ResourcePages';
 import { FilesPanel } from '@/modules/shared/FilesPanel';
 import { ClientServicesPanel } from './clientServices';
+import { campaignColor, tint } from '@/lib/campaignColor';
 import { cn, money, fmtDate, fmtDateTime, localDay, today, titleCase } from '@/lib/utils';
 
 /* ------------------------------------------------------------------ pipeline board */
@@ -44,8 +45,17 @@ function LeadCardBody({ lead, stage, stages, onMove, dragging }: { lead: any; st
   const qc = useQueryClient();
   const closed = !!stage?.isWon || !!stage?.isLost;
   const prob = lead.winProbability ?? stage?.probability ?? 0;
+  const overdue = !closed && followUpState(lead) === 'overdue';
+  const color = lead.campaign ? campaignColor(lead.campaign) : null;
+  const edge = color ? tint(color, 0.45) : undefined;
+  // Same look as the campaign's own card. An overdue lead keeps its red left edge.
+  const campaignStyle = color ? {
+    borderTopColor: edge, borderRightColor: edge, borderBottomColor: edge, ...(overdue ? {} : { borderLeftColor: edge }),
+    backgroundImage: `linear-gradient(135deg, ${tint(color, 0.16)} 0%, ${tint(color, 0.06)} 100%)`,
+  } : undefined;
   return (
-    <div className={cn('group relative rounded-lg border border-border bg-surface p-3 pl-4 text-sm shadow-sm transition-[box-shadow,border-color] duration-150 hover:border-primary/40 hover:shadow-md', !closed && followUpState(lead) === 'overdue' && 'border-l-4 border-l-danger', dragging && 'rotate-[1.5deg] scale-[1.02] cursor-grabbing border-primary/60 shadow-2xl ring-2 ring-primary/70')}>
+    <div style={campaignStyle} className={cn('group relative overflow-hidden rounded-lg border border-border bg-surface p-3 pl-4 text-sm shadow-sm transition-[box-shadow,border-color] duration-150 hover:border-primary/40 hover:shadow-md', overdue && 'border-l-4 border-l-danger', dragging && 'rotate-[1.5deg] scale-[1.02] cursor-grabbing border-primary/60 shadow-2xl ring-2 ring-primary/70')}>
+      {color && <span className="absolute inset-x-0 top-0 h-1" style={{ backgroundColor: color }} aria-hidden />}
       <GripVertical className={cn('absolute left-0.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle/60 transition-opacity', dragging ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')} aria-hidden />
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
@@ -69,7 +79,7 @@ function LeadCardBody({ lead, stage, stages, onMove, dragging }: { lead: any; st
           </div>
         )}
       </div>
-      {lead.campaign && <p className="mt-1 flex items-center gap-1 truncate text-xs text-primary" title={`Campaign: ${lead.campaign.name}`}><Megaphone className="h-3 w-3 shrink-0" aria-hidden /><span className="truncate">{lead.campaign.name}</span></p>}
+      {lead.campaign && <p className="mt-1 flex items-center gap-1 truncate text-xs font-medium" title={`Campaign: ${lead.campaign.name}`}><Megaphone className="h-3 w-3 shrink-0" style={{ color: color! }} aria-hidden /><span className="truncate">{lead.campaign.name}</span></p>}
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className="font-semibold tabular">{lead.budget ? money(lead.budget) : <span className="font-normal text-subtle">No value</span>}</span>
         {!stage?.isWon && !stage?.isLost && <span className="text-xs text-subtle" title="Chance of winning">{prob}%</span>}
