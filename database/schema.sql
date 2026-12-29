@@ -210,12 +210,14 @@ CREATE TABLE `notifications` (
   `entityId` INTEGER NULL,
   `link` VARCHAR(255) NULL,
   `dedupeKey` VARCHAR(160) NULL,
+  `priority` VARCHAR(10) NOT NULL DEFAULT 'normal',
   `readAt` DATETIME(3) NULL,
   `emailedAt` DATETIME(3) NULL,
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   UNIQUE INDEX `notifications_userId_dedupeKey_key`(`userId`, `dedupeKey`),
-  INDEX `notifications_userId_readAt_idx`(`userId`, `readAt`)
+  INDEX `notifications_userId_readAt_idx`(`userId`, `readAt`),
+  INDEX `notifications_userId_type_createdAt_idx`(`userId`, `type`, `createdAt`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE `notification_preferences` (
@@ -248,11 +250,14 @@ CREATE TABLE `email_outbox` (
   `attempts` INTEGER NOT NULL DEFAULT 0,
   `lastError` VARCHAR(250) NULL,
   `sentAt` DATETIME(3) NULL,
+  `leadId` INTEGER NULL,
+  `followUpAt` DATETIME(3) NULL,
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updatedAt` DATETIME(3) NOT NULL,
   PRIMARY KEY (`id`),
   UNIQUE INDEX `email_outbox_eventKey_key`(`eventKey`),
-  INDEX `email_outbox_status_idx`(`status`)
+  INDEX `email_outbox_status_idx`(`status`),
+  INDEX `email_outbox_leadId_createdAt_idx`(`leadId`, `createdAt`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE `comments` (
@@ -714,6 +719,10 @@ CREATE TABLE `leads` (
   `winProbability` INTEGER NULL,
   `requirements` TEXT NULL,
   `nextFollowUpAt` DATETIME(3) NULL,
+  `followUpStatus` VARCHAR(20) NULL,
+  `lastFollowUpAt` DATETIME(3) NULL,
+  `followUpClosedAt` DATETIME(3) NULL,
+  `followUpClosedById` INTEGER NULL,
   `lostReason` TEXT NULL,
   `lostAt` DATE NULL,
   `holdUntil` DATE NULL,
@@ -915,6 +924,119 @@ CREATE TABLE `sales_targets` (
   `target` DECIMAL(18, 2) NOT NULL,
   PRIMARY KEY (`id`),
   UNIQUE INDEX `sales_targets_userId_metric_periodStart_key`(`userId`, `metric`, `periodStart`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `target_categories` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `key` VARCHAR(60) NULL,
+  `name` VARCHAR(120) NOT NULL,
+  `description` TEXT NULL,
+  `color` VARCHAR(9) NULL,
+  `position` INTEGER NOT NULL DEFAULT 0,
+  `isSystem` BOOLEAN NOT NULL DEFAULT false,
+  `active` BOOLEAN NOT NULL DEFAULT true,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `target_categories_key_key`(`key`),
+  UNIQUE INDEX `target_categories_name_key`(`name`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `target_kpis` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `key` VARCHAR(60) NOT NULL,
+  `categoryId` INTEGER NOT NULL,
+  `name` VARCHAR(160) NOT NULL,
+  `description` TEXT NULL,
+  `unit` VARCHAR(30) NOT NULL DEFAULT 'count',
+  `source` VARCHAR(60) NOT NULL DEFAULT 'manual',
+  `aggregation` VARCHAR(10) NOT NULL DEFAULT 'sum',
+  `direction` VARCHAR(10) NOT NULL DEFAULT 'higher',
+  `position` INTEGER NOT NULL DEFAULT 0,
+  `isSystem` BOOLEAN NOT NULL DEFAULT false,
+  `active` BOOLEAN NOT NULL DEFAULT true,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `target_kpis_key_key`(`key`),
+  INDEX `target_kpis_categoryId_idx`(`categoryId`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `target_teams` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(120) NOT NULL,
+  `description` TEXT NULL,
+  `leaderId` INTEGER NULL,
+  `departmentId` INTEGER NULL,
+  `active` BOOLEAN NOT NULL DEFAULT true,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `target_teams_name_key`(`name`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `target_team_members` (
+  `teamId` INTEGER NOT NULL,
+  `userId` INTEGER NOT NULL,
+  PRIMARY KEY (`teamId`, `userId`),
+  INDEX `target_team_members_userId_idx`(`userId`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `targets` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(190) NOT NULL,
+  `description` TEXT NULL,
+  `kpiId` INTEGER NOT NULL,
+  `assigneeType` VARCHAR(12) NOT NULL DEFAULT 'user',
+  `userId` INTEGER NULL,
+  `teamId` INTEGER NULL,
+  `departmentId` INTEGER NULL,
+  `campaignId` INTEGER NULL,
+  `targetValue` DECIMAL(18, 2) NOT NULL,
+  `unit` VARCHAR(30) NULL,
+  `periodType` VARCHAR(10) NOT NULL DEFAULT 'monthly',
+  `recurring` BOOLEAN NOT NULL DEFAULT false,
+  `startDate` DATE NOT NULL,
+  `endDate` DATE NULL,
+  `priority` VARCHAR(10) NOT NULL DEFAULT 'Medium',
+  `calcMethod` VARCHAR(10) NOT NULL DEFAULT 'auto',
+  `status` VARCHAR(12) NOT NULL DEFAULT 'Active',
+  `parentId` INTEGER NULL,
+  `familyId` INTEGER NULL,
+  `isOverride` BOOLEAN NOT NULL DEFAULT false,
+  `createdById` INTEGER NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `targets_status_periodType_startDate_idx`(`status`, `periodType`, `startDate`),
+  INDEX `targets_userId_idx`(`userId`),
+  INDEX `targets_teamId_idx`(`teamId`),
+  INDEX `targets_departmentId_idx`(`departmentId`),
+  INDEX `targets_familyId_idx`(`familyId`),
+  INDEX `targets_parentId_idx`(`parentId`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `target_entries` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `targetId` INTEGER NOT NULL,
+  `familyId` INTEGER NOT NULL,
+  `userId` INTEGER NOT NULL,
+  `entryDate` DATE NOT NULL,
+  `value` DECIMAL(18, 2) NOT NULL,
+  `reference` VARCHAR(120) NULL,
+  `note` TEXT NULL,
+  `evidenceUrl` VARCHAR(500) NULL,
+  `status` VARCHAR(10) NOT NULL DEFAULT 'Pending',
+  `recordedById` INTEGER NOT NULL,
+  `reviewedById` INTEGER NULL,
+  `reviewedAt` DATETIME(3) NULL,
+  `reviewNote` TEXT NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `target_entries_familyId_reference_key`(`familyId`, `reference`),
+  INDEX `target_entries_familyId_status_entryDate_idx`(`familyId`, `status`, `entryDate`),
+  INDEX `target_entries_status_createdAt_idx`(`status`, `createdAt`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE `sales_commissions` (
@@ -1877,6 +1999,8 @@ CREATE TABLE `payment_submissions` (
   `clientEmail` VARCHAR(254) NOT NULL,
   `note` TEXT NULL,
   `status` VARCHAR(20) NOT NULL DEFAULT 'Pending',
+  `verifiedAmount` DECIMAL(18, 2) NULL,
+  `method` VARCHAR(40) NULL,
   `reviewNote` TEXT NULL,
   `proofFileId` INTEGER NULL,
   `requestKey` VARCHAR(64) NOT NULL,
@@ -2421,6 +2545,22 @@ CREATE TABLE `research_documents` (
   INDEX `research_documents_uploadedById_deletedAt_idx`(`uploadedById`, `deletedAt`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
+CREATE TABLE `lead_communications` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `leadId` INTEGER NULL,
+  `researchId` INTEGER NULL,
+  `campaignId` INTEGER NULL,
+  `userId` INTEGER NULL,
+  `method` VARCHAR(20) NOT NULL,
+  `status` VARCHAR(20) NOT NULL DEFAULT 'confirmed',
+  `sentAt` DATETIME(3) NOT NULL,
+  `notes` TEXT NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  INDEX `lead_communications_leadId_method_status_idx`(`leadId`, `method`, `status`),
+  INDEX `lead_communications_researchId_method_status_idx`(`researchId`, `method`, `status`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
 CREATE TABLE `lead_email_activities` (
   `id` INTEGER NOT NULL AUTO_INCREMENT,
   `researchId` INTEGER NULL,
@@ -2529,6 +2669,12 @@ ALTER TABLE `sales_deals` ADD CONSTRAINT `sales_deals_clientId_fkey` FOREIGN KEY
 ALTER TABLE `sales_deals` ADD CONSTRAINT `sales_deals_projectId_fkey` FOREIGN KEY (`projectId`) REFERENCES `projects`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `sales_calls` ADD CONSTRAINT `sales_calls_userId_fkey` FOREIGN KEY (`userId`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE `sales_calls` ADD CONSTRAINT `sales_calls_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE `target_kpis` ADD CONSTRAINT `target_kpis_categoryId_fkey` FOREIGN KEY (`categoryId`) REFERENCES `target_categories`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE `target_team_members` ADD CONSTRAINT `target_team_members_teamId_fkey` FOREIGN KEY (`teamId`) REFERENCES `target_teams`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `targets` ADD CONSTRAINT `targets_kpiId_fkey` FOREIGN KEY (`kpiId`) REFERENCES `target_kpis`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE `targets` ADD CONSTRAINT `targets_teamId_fkey` FOREIGN KEY (`teamId`) REFERENCES `target_teams`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE `targets` ADD CONSTRAINT `targets_parentId_fkey` FOREIGN KEY (`parentId`) REFERENCES `targets`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `target_entries` ADD CONSTRAINT `target_entries_targetId_fkey` FOREIGN KEY (`targetId`) REFERENCES `targets`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `library_items` ADD CONSTRAINT `library_items_industryId_fkey` FOREIGN KEY (`industryId`) REFERENCES `industries`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `demos` ADD CONSTRAINT `demos_industryId_fkey` FOREIGN KEY (`industryId`) REFERENCES `industries`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `meetings` ADD CONSTRAINT `meetings_clientId_fkey` FOREIGN KEY (`clientId`) REFERENCES `clients`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
@@ -2668,6 +2814,8 @@ ALTER TABLE `training_enrollments` ADD CONSTRAINT `training_enrollments_programI
 ALTER TABLE `training_enrollments` ADD CONSTRAINT `training_enrollments_userId_fkey` FOREIGN KEY (`userId`) REFERENCES `users`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `training_progress` ADD CONSTRAINT `training_progress_enrollmentId_fkey` FOREIGN KEY (`enrollmentId`) REFERENCES `training_enrollments`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `training_progress` ADD CONSTRAINT `training_progress_moduleId_fkey` FOREIGN KEY (`moduleId`) REFERENCES `training_modules`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `lead_communications` ADD CONSTRAINT `lead_communications_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE `lead_communications` ADD CONSTRAINT `lead_communications_researchId_fkey` FOREIGN KEY (`researchId`) REFERENCES `lead_research`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `lead_email_activities` ADD CONSTRAINT `lead_email_activities_researchId_fkey` FOREIGN KEY (`researchId`) REFERENCES `lead_research`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `lead_email_activities` ADD CONSTRAINT `lead_email_activities_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `lead_probability_changes` ADD CONSTRAINT `lead_probability_changes_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;

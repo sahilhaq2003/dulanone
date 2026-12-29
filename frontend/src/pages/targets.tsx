@@ -9,12 +9,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend, Cell, PieChart, Pie, LineChart, Line, ReferenceLine } from 'recharts';
 import { toast } from 'sonner';
 import {
-  AlertTriangle, CalendarClock, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, Download, Filter, Goal, Pencil, Plus, Settings2, Trash2, TrendingUp, Trophy, Users2,
+  AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, Download, Filter, Goal, Pencil, Plus, Settings2, Trash2, TrendingUp, Trophy, Users2,
 } from 'lucide-react';
 import { periodWindow, shiftPeriod } from '@dulan/domain';
 import { get, post, put, del, download } from '@/lib/api';
 import { Badge, Button, Card, DropdownMenu, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, Select, Sheet, Skeleton, TabPanel, TabsBar, Textarea } from '@/components/ui';
 import { cn, fmtDate, num, today, addDays } from '@/lib/utils';
+import { FollowUpBadge } from '@/modules/leads/LeadParts';
 import { ApprovalsPanel, Evaluated, Meta, PeoplePicker, STATUS, Status, StatusBadge, TargetCard, TargetDetailSheet, TargetFormModal, WEEKDAYS, fmtValue, priorityTone, ProgressBar, useMeta } from './targetParts';
 
 type View = 'daily' | 'weekly' | 'monthly' | 'custom';
@@ -243,7 +244,7 @@ function MyTargets({ meta, onOpen }: { meta: Meta; onOpen: (id: number) => void 
                 <ul className="divide-y divide-border">{d.followUps.list.map((l) => (
                   <li key={l.id}><Link to={`/sales/leads/${l.id}`} className="flex items-center justify-between gap-3 py-2 text-sm hover:bg-muted/30">
                     <span className="min-w-0 truncate"><b className="font-medium">{l.name}</b> <span className="text-xs text-subtle">{l.referenceNo}</span></span>
-                    <span className={cn('shrink-0 text-xs', l.nextFollowUpAt.slice(0, 10) < today() ? 'text-danger' : 'text-subtle')}><CalendarClock className="mr-1 inline h-3.5 w-3.5" />{fmtDate(l.nextFollowUpAt)}</span>
+                    <span className="shrink-0"><FollowUpBadge lead={l} /></span>
                   </Link></li>
                 ))}</ul>
               )}

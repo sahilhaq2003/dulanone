@@ -42,6 +42,7 @@ export const PERMISSIONS = {
   'employees.view': 'View employees', 'employees.manage': 'Manage employees', 'employees.private': 'See salary, NIC & bank details',
   'departments.manage': 'Manage departments', 'leave.request': 'Request leave', 'leave.approve': 'Approve leave',
   'documents.view': 'View documents', 'documents.manage': 'Manage documents', 'chat.use': 'Use internal chat',
+  'notifications.announce': 'Send management announcements to staff',
   'approvals.view': 'Use approval centre', 'reports.view': 'View reports', 'reports.export': 'Export reports',
   'admin.users': 'Manage users', 'admin.roles': 'Manage roles & permissions', 'admin.settings': 'System settings',
   'admin.workflows': 'Workflow settings', 'admin.delete': 'Delete any record (archive, restore and permanent delete)', 'admin.integrations': 'Manage integrations', 'admin.audit': 'View audit logs',
@@ -64,7 +65,7 @@ const staffBase: (string | [string, Scope])[] = [
 export const DEFAULT_ROLES: RoleDef[] = [
   { key: 'super_admin', name: 'Super Administrator', grants: ['*'] },
   { key: 'director', name: 'CEO or Director', grants: ALL_PERMISSIONS.filter((p) => p !== 'portal.access' && p !== 'social.content.client_review') },
-  { key: 'operations_manager', name: 'Operations Manager', grants: [...staffBase, 'dashboard.finance', 'clients.view', 'clients.create', 'clients.edit', 'projects.view', 'projects.create', 'projects.edit', 'projects.tasks.edit', 'projects.tasks.complete', 'projects.templates.manage', 'projects.finance.view', 'projects.risks.manage', 'projects.changes.manage', 'time.view_team', 'time.approve', 'time.reports', 'employees.view', 'leave.approve', 'social.view', 'reports.view', 'reports.export', 'services.manage', 'packages.manage', 'documents.manage', 'campaigns.view', 'campaigns.manage', 'trials.manage', 'trials.close', 'training.manage', 'research.review'] },
+  { key: 'operations_manager', name: 'Operations Manager', grants: [...staffBase, 'dashboard.finance', 'clients.view', 'clients.create', 'clients.edit', 'projects.view', 'projects.create', 'projects.edit', 'projects.tasks.edit', 'projects.tasks.complete', 'projects.templates.manage', 'projects.finance.view', 'projects.risks.manage', 'projects.changes.manage', 'time.view_team', 'time.approve', 'time.reports', 'employees.view', 'leave.approve', 'social.view', 'reports.view', 'reports.export', 'services.manage', 'packages.manage', 'documents.manage', 'campaigns.view', 'campaigns.manage', 'trials.manage', 'trials.close', 'training.manage', 'research.review', 'notifications.announce'] },
   { key: 'department_manager', name: 'Department Manager', grants: [...staffBase, ['projects.view', 'department'], ['projects.tasks.complete', 'department'], ['time.view_team', 'department'], ['time.approve', 'department'], ['employees.view', 'department'], ['leave.approve', 'department'], 'reports.view'] },
   { key: 'project_manager', name: 'Project Manager', grants: [...staffBase, 'clients.view', 'projects.view', 'projects.create', 'projects.edit', 'projects.tasks.edit', 'projects.tasks.complete', 'projects.risks.manage', 'projects.changes.manage', 'projects.templates.manage', ['projects.finance.view', 'assigned'], ['time.view_team', 'team'], ['time.approve', 'team'], 'reports.view'] },
   { key: 'marketing_manager', name: 'Marketing Manager', grants: [...staffBase, 'clients.view', 'clients.edit', 'leads.view', 'proposals.manage', 'projects.view', 'projects.create', 'projects.edit', 'projects.tasks.complete', 'social.view', 'social.clients.manage', 'social.plans.manage', 'social.research.edit', 'social.research.approve', 'social.content.create', 'social.content.edit', 'social.content.approve', 'social.publish', 'social.ads.manage', 'social.reports.manage', 'social.ai.use', ['time.view_team', 'department'], ['time.approve', 'department'], 'reports.view', 'campaigns.view', 'trials.manage', 'research.review', 'leads.approve', 'leads.edit', 'sales.pipeline.view'] },
@@ -141,6 +142,9 @@ GRANT_UPGRADES.push({
     department_manager: ['targets.view', ['targets.manage', 'department'], ['targets.approve', 'department']],
   },
 });
+
+/** Management announcements: directors and operations managers (administrators can change this under Roles). */
+GRANT_UPGRADES.push({ id: '2026-12-announcements', grants: { director: ['notifications.announce'], operations_manager: ['notifications.announce'] } });
 
 /**
  * One-time role replacements: the role's grants are replaced by exactly this

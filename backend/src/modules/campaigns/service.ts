@@ -2,8 +2,8 @@
  * Campaign & trial services shared by the API router, the file-access check
  * and the background worker.
  */
-import { effectiveTrialStatus, nextContactAction, localDate, CLOSED_TRIAL_STATUSES, CLOSED_LEAD_STATUSES, ContactConfig, DEFAULT_CONTACT_CONFIG, trialDay, addDays } from '@dulan/domain';
-import { prisma, Tx, ymd, dateOnly } from '../../lib/core.js';
+import { contactKeys, followUpState, effectiveTrialStatus, nextContactAction, localDate, CLOSED_TRIAL_STATUSES, CLOSED_LEAD_STATUSES, ContactConfig, DEFAULT_CONTACT_CONFIG, trialDay, addDays } from '@dulan/domain';
+import { prisma, Prisma, Tx, ymd, dateOnly } from '../../lib/core.js';
 import { notify, usersWithPermission, audit } from '../../lib/services.js';
 import { AuthUser, can, scope } from '../../middleware/auth.js';
 
@@ -37,6 +37,30 @@ export async function canAccessTrial(u: AuthUser, id: number, write = false): Pr
   if (u.kind === 'CLIENT' || !can(u, 'campaigns.view')) return false;
   if (write && !can(u, 'trials.manage') && !can(u, 'trials.verify_payment')) return false;
   return !!(await prisma.trialEnrollment.findFirst({ where: { AND: [{ id }, trialWhere(u)] }, select: { id: true } }));
+}
+
+/** Likely duplicates across leads and clients by normalised phone/email and exact business name. */
+export async function findDuplicates(b: { name: string; phone?: string | null; email?: string | null }) {
+  const keys = contactKeys({ email: b.email || null, phone: b.phone });
+  const email = keys.find((k) => k.startsWith('e:'))?.slice(2);
+  const phone9 = keys.find((k) => k.startsWith('p:'))?.slice(2);
+  const leadIds = new Set<number>();
+  const clientIds = new Set<number>();
+  if (phone9) {
+    for (const r of await prisma.$queryRaw<{ id: number }[]>`SELECT id FROM leads WHERE phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', ''), 9) = ${phone9} LIMIT 20`) leadIds.add(Number(r.id));
+    for (const r of await prisma.$queryRaw<{ id: number }[]>`SELECT id FROM clients WHERE phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', ''), 9) = ${phone9} LIMIT 20`) clientIds.add(Number(r.id));
+  }
+  const or: Prisma.LeadWhereInput[] = [{ name: b.name }];
+  if (email) or.push({ email });
+  for (const l of await prisma.lead.findMany({ where: { OR: or }, select: { id: true }, take: 20 })) leadIds.add(l.id);
+  const cor: Prisma.ClientWhereInput[] = [{ name: b.name }];
+  if (email) cor.push({ email });
+  for (const cl of await prisma.client.findMany({ where: { OR: cor }, select: { id: true }, take: 20 })) clientIds.add(cl.id);
+  const [leads, clients] = await Promise.all([
+    prisma.lead.findMany({ where: { id: { in: [...leadIds] } }, select: { id: true, referenceNo: true, name: true, phone: true, email: true, campaignId: true, ownerId: true, owner: { select: { name: true } }, campaign: { select: { name: true } } } }),
+    prisma.client.findMany({ where: { id: { in: [...clientIds] } }, select: { id: true, referenceNo: true, name: true, phone: true, email: true, status: true } }),
+  ]);
+  return { leads, clients };
 }
 
 export async function userNames(ids: (number | null | undefined)[]): Promise<Record<number, string>> {
@@ -89,6 +113,8 @@ export async function campaignSweep(): Promise<{ trials: number; milestones: num
   const leads = await prisma.lead.findMany({ where: { archived: false, campaignId: { not: null }, OR: [{ campaignStatus: null }, { campaignStatus: { notIn: [...CLOSED_LEAD_STATUSES, 'Trial enrolled', 'Won'] } }] }, include: { campaign: { select: { settings: true, kind: true } } }, take: 5000 });
   let leadReminders = 0;
   for (const l of leads) {
+    // A passed follow-up date already has its own warning (leads/service.ts overdueFollowUpSweep).
+    if (l.nextFollowUpAt && followUpState(l) === 'overdue') continue;
     const a = nextContactAction(l, new Date(), contactConfig(l.campaign?.settings));
     if (!a.overdue || !l.ownerId) continue;
     leadReminders++;

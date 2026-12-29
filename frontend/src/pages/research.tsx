@@ -5,15 +5,17 @@
  */
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useQuery, useQueryClient, QueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient, QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AlertTriangle, BookOpen, CheckCircle2, ChevronDown, ChevronRight, Download, FileSearch, Mail, Megaphone, Package, Paperclip, Pencil, Phone, Plus, Search, Send, ShieldCheck, Trash2, Upload, UserCheck, XCircle } from 'lucide-react';
-import { RESEARCH_SERVICES, EMAIL_REPLY_STATUSES } from '@dulan/domain';
+import { RESEARCH_SERVICES, EMAIL_REPLY_STATUSES, COMMUNICATION_LABELS, COMMUNICATION_METHODS } from '@dulan/domain';
 import { api, get, post, put, del, download, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { Badge, Button, Card, Confirm, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, Select, Skeleton, Textarea, statusTone } from '@/components/ui';
+import { Badge, Button, Card, Confirm, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SearchableSelect, Select, Skeleton, Textarea, statusTone } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
 import { cn, fmtDate, fmtDateTime, toLocalInput, fromLocalInput } from '@/lib/utils';
+import { usePersistentState } from '@/lib/usePersistentState';
+import { CommBadges, OutreachActions, OutreachHistory } from '@/modules/leads/LeadParts';
 import { ProbabilityInput } from './leadProfile';
 import { ResearchDocuments } from './researchDocuments';
 
@@ -127,18 +129,28 @@ function LeadApprovers() {
   );
 }
 
+const NO_RESEARCH_FILTERS = { scope: 'mine', status: '', q: '', campaign: '', priority: '', comm: '', assignedTo: '', from: '', to: '' };
 export function ResearchHome({ embedded }: { embedded?: boolean }) {
   const { me } = useAuth();
   const nav = useNavigate();
   const [sp, setSp] = useSearchParams();
-  const scope = sp.get('scope') === 'all' ? 'all' : 'mine';
-  const status = sp.get('status') ?? '';
-  const [q, setQ] = useState('');
+  const [f, setF] = usePersistentState('research', NO_RESEARCH_FILTERS);
   const [page, setPage] = useState(1);
-  const list = useQuery({ queryKey: ['research', scope, status, q, page], queryFn: () => get<{ data: any[]; counts: Record<string, number>; approver: boolean; reviewer: boolean; total: number; pages: number }>('/research', { scope, status, q, page }) });
+  const setFilter = (next: Partial<typeof NO_RESEARCH_FILTERS>) => { setPage(1); setF((x) => ({ ...x, ...next })); };
+  // A link such as ?scope=all&status=Pending Approval opens that view once; after that the saved filters apply.
+  useEffect(() => {
+    const scope = sp.get('scope'), status = sp.get('status');
+    if (scope === null && status === null) return;
+    setFilter({ ...NO_RESEARCH_FILTERS, scope: scope === 'all' ? 'all' : 'mine', status: status ?? '' });
+    const rest = new URLSearchParams(sp); rest.delete('scope'); rest.delete('status');
+    setSp(rest, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sp]);
+  const { scope, status, q } = f;
+  const filtersActive = (Object.keys(NO_RESEARCH_FILTERS) as (keyof typeof NO_RESEARCH_FILTERS)[]).some((k) => k !== 'scope' && f[k] !== '');
+  const list = useQuery({ queryKey: ['research', f, page], queryFn: () => get<{ data: any[]; campaigns: { id: number; name: string }[]; counts: Record<string, number>; approver: boolean; reviewer: boolean; total: number; pages: number }>('/research', { ...f, page }), placeholderData: keepPreviousData });
   const [busy, setBusy] = useState(false);
   const d = list.data;
-  const setFilter = (next: Record<string, string>) => { setPage(1); setSp({ ...Object.fromEntries(sp), ...next }, { replace: true }); };
   const create = async () => { setBusy(true); try { const r = await post<{ data: { id: number } }>('/research', {}); nav(`/research/${r.data.id}`); } catch (e) { toast.error(errMsg(e)); } finally { setBusy(false); } };
   const c = d?.counts ?? {};
   const hour = new Date().getHours();
@@ -153,9 +165,9 @@ export function ResearchHome({ embedded }: { embedded?: boolean }) {
       {me?.isAdmin && <LeadApprovers />}
       {d?.reviewer && (
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant={scope === 'mine' ? 'primary' : 'outline'} onClick={() => setSp({ scope: 'mine' }, { replace: true })}>My research</Button>
-          <Button size="sm" variant={scope === 'all' && !status ? 'primary' : 'outline'} onClick={() => setSp({ scope: 'all' }, { replace: true })}>All research</Button>
-          <Button size="sm" variant={scope === 'all' && status === 'Pending Approval' ? 'primary' : 'outline'} onClick={() => setSp({ scope: 'all', status: 'Pending Approval' }, { replace: true })}><ShieldCheck className="h-4 w-4" />Pending approval</Button>
+          <Button size="sm" variant={scope === 'mine' ? 'primary' : 'outline'} onClick={() => setFilter({ scope: 'mine' })}>My research</Button>
+          <Button size="sm" variant={scope === 'all' && !status ? 'primary' : 'outline'} onClick={() => setFilter({ scope: 'all', status: '' })}>All research</Button>
+          <Button size="sm" variant={scope === 'all' && status === 'Pending Approval' ? 'primary' : 'outline'} onClick={() => setFilter({ scope: 'all', status: 'Pending Approval' })}><ShieldCheck className="h-4 w-4" />Pending approval</Button>
         </div>
       )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
@@ -165,24 +177,32 @@ export function ResearchHome({ embedded }: { embedded?: boolean }) {
         <Kpi label="Approved" value={c.Approved ?? 0} info="Approved and created as a lead in the sales pipeline." tone="success" icon={<CheckCircle2 />} onClick={() => setFilter({ status: 'Approved' })} />
         <Kpi label="Rejected" value={c.Rejected ?? 0} info="Not taken forward — the reason is on the record." icon={<XCircle />} onClick={() => setFilter({ status: 'Rejected' })} />
       </div>
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <div className="relative sm:w-80"><Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-subtle" /><Input className="pl-8" placeholder="Search company, contact, email, phone…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} /></div>
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        <div className="relative sm:w-80"><Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-subtle" /><Input className="pl-8" placeholder="Search company, contact, email, phone…" value={q} onChange={(e) => setFilter({ q: e.target.value })} /></div>
         <Select className="sm:w-56" aria-label="Status" value={status} onChange={(e) => setFilter({ status: e.target.value })}><option value="">All statuses</option>{['Draft', 'Pending Approval', 'Corrections Requested', 'Approved', 'Rejected'].map((s) => <option key={s}>{s}</option>)}</Select>
+        <div className="sm:w-52"><SearchableSelect value={f.campaign} onChange={(campaign) => setFilter({ campaign })} placeholder="All campaigns" searchPlaceholder="Search campaign…" options={[{ value: 'none', label: 'No campaign' }, ...(d?.campaigns ?? []).map((x) => ({ value: String(x.id), label: x.name }))]} /></div>
+        <Select className="sm:w-auto" aria-label="Priority" value={f.priority} onChange={(e) => setFilter({ priority: e.target.value })}><option value="">All priorities</option>{['High', 'Medium', 'Low'].map((x) => <option key={x}>{x}</option>)}</Select>
+        <Select className="sm:w-auto" aria-label="Communication status" value={f.comm} onChange={(e) => setFilter({ comm: e.target.value })}><option value="">All communication</option>{COMMUNICATION_METHODS.map((m) => <option key={m} value={m}>{COMMUNICATION_LABELS[m].sent}</option>)}<option value="none">Nothing recorded</option></Select>
+        <Button size="sm" variant={f.assignedTo === 'none' ? 'secondary' : 'ghost'} aria-pressed={f.assignedTo === 'none'} onClick={() => setFilter({ assignedTo: f.assignedTo === 'none' ? '' : 'none' })}>Unassigned</Button>
+        {d?.reviewer && f.assignedTo !== 'none' && <div className="sm:w-48"><RefSelect resource="users" placeholder="Assigned to anyone" value={Number(f.assignedTo) || null} onChange={(v) => setFilter({ assignedTo: v ? String(v) : '' })} /></div>}
+        <span className="flex items-center gap-1 text-xs text-subtle">Added<Input type="date" className="w-auto" aria-label="Added from" value={f.from} max={f.to || undefined} onChange={(e) => setFilter({ from: e.target.value })} />–<Input type="date" className="w-auto" aria-label="Added to" value={f.to} min={f.from || undefined} onChange={(e) => setFilter({ to: e.target.value })} /></span>
+        {filtersActive && <Button size="sm" variant="ghost" onClick={() => setFilter({ ...NO_RESEARCH_FILTERS, scope })}><XCircle className="h-4 w-4" />Reset filters</Button>}
       </div>
       {list.isError ? <ErrorState error={list.error} retry={() => list.refetch()} /> : list.isLoading ? <Skeleton className="h-48" /> : !d?.data.length ? (
-        <EmptyState icon={<FileSearch className="h-8 w-8" />} title={status || q ? 'Nothing matches' : 'No research yet'} body={status || q ? 'Try other filters.' : 'Use “Create new lead” — one record per business.'} />
+        <EmptyState icon={<FileSearch className="h-8 w-8" />} title={filtersActive ? 'Nothing matches' : 'No research yet'} body={filtersActive ? 'Try other filters.' : 'Use “Create new lead” — one record per business.'} />
       ) : (
         <>
           <div className="hidden overflow-x-auto rounded-lg border border-border bg-surface md:block">
             <table className="w-full text-sm">
-              <thead className="border-b border-border bg-muted/50 text-xs text-subtle"><tr>{['Company', 'Status', 'Priority', 'Method', 'Emails', scope === 'all' ? 'Researcher' : 'Updated', 'Lead'].map((h) => <th key={h} className="px-3 py-2 text-left font-medium">{h}</th>)}</tr></thead>
+              <thead className="border-b border-border bg-muted/50 text-xs text-subtle"><tr>{['Company', 'Status', 'Priority', 'Method', 'Campaign', 'Outreach', scope === 'all' ? 'Researcher' : 'Updated', 'Lead'].map((h) => <th key={h} className="px-3 py-2 text-left font-medium">{h}</th>)}</tr></thead>
               <tbody>{d.data.map((r) => (
                 <tr key={r.id} className="cursor-pointer border-b border-border last:border-0 hover:bg-muted/40" onClick={() => nav(`/research/${r.id}`)}>
                   <td className="px-3 py-2.5"><p className="font-medium">{r.companyName}</p><p className="text-xs text-subtle">{r.referenceNo} · {[r.industry, r.contactPerson].filter(Boolean).join(' · ')}</p></td>
                   <td className="px-3 py-2.5"><Badge tone={STATUS_TONE(r.status)}>{r.status}</Badge></td>
                   <td className="px-3 py-2.5"><Badge tone={r.priority === 'High' ? 'danger' : r.priority === 'Medium' ? 'warning' : 'neutral'}>{r.priority}</Badge></td>
                   <td className="px-3 py-2.5 text-xs">{(r.finalMethod ?? r.recommendedMethod) === 'email' ? <span className="inline-flex items-center gap-1"><Mail className="h-3.5 w-3.5" />Email</span> : (r.finalMethod ?? r.recommendedMethod) === 'outbound' ? <span className="inline-flex items-center gap-1"><Phone className="h-3.5 w-3.5" />Outbound</span> : '—'}{r.finalMethod && <span className="block text-subtle">final</span>}</td>
-                  <td className="px-3 py-2.5 tabular">{r.emails}</td>
+                  <td className="px-3 py-2.5 text-xs">{r.campaign ?? <span className="text-subtle">No campaign</span>}</td>
+                  <td className="px-3 py-2.5"><CommBadges comm={r.comm} /></td>
                   <td className="px-3 py-2.5 text-xs">{scope === 'all' ? r.researcher : fmtDate(r.updatedAt)}</td>
                   <td className="px-3 py-2.5 text-xs">{r.lead ? <span>{r.lead.referenceNo}<span className="block text-subtle">{r.assignedTo}</span></span> : '—'}</td>
                 </tr>
@@ -347,7 +367,12 @@ export function ResearchForm() {
         </div>
       </Section>
 
-      <Section step="3" title="Email communication (optional)" done={r.emails.length > 0} guide="An email is not required to submit this research. If you send one, record it here exactly as sent, with the sent time and any attachment (screenshot or .eml/PDF). If the customer has not replied, keep “Awaiting Response”. When a reply arrives, update the reply status, content and date. Add a new record for every further email so the full history is kept.">
+      <Section step="3" title="Customer communication (optional)" done={r.communications.some((x: any) => x.status === 'confirmed')} guide="Record a WhatsApp message, email or contact form only after you have sent it. An email is not required to submit this research. If you send one, record it here exactly as sent, with the sent time and any attachment (screenshot or .eml/PDF). If the customer has not replied, keep “Awaiting Response”. When a reply arrives, update the reply status, content and date. Add a new record for every further email so the full history is kept.">
+        <div className="mb-4 space-y-3 rounded-lg border border-border p-3">
+          <p className="flex flex-wrap items-center gap-2 text-sm font-medium">First contact<CommBadges comm={r.comm} /></p>
+          {r.can.addEmail && <OutreachActions basePath={`/research/${r.id}`} whatsapp={f.whatsapp || f.phone} comm={r.comm} onChange={() => q.refetch()} />}
+          <OutreachHistory rows={r.communications} />
+        </div>
         <EmailActivities emails={r.emails} canAdd={r.can.addEmail} basePath={`/research/${r.id}/emails`} defaultRecipient={f.email} onChange={() => q.refetch()} />
       </Section>
 

@@ -6,10 +6,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
-  receiptPosting, refundPosting, invoiceStatus, outstanding, calculatePayroll, payrollPosting, trialBalance, profitAndLoss, allocate, toMinor, debit, credit, AccountType, REFERENCE_PREFIXES,
+  paymentStage, receiptPosting, refundPosting, invoiceStatus, outstanding, calculatePayroll, payrollPosting, trialBalance, profitAndLoss, allocate, toMinor, debit, credit, AccountType, REFERENCE_PREFIXES,
 } from '@dulan/domain';
 import { prisma, Tx, route, intParam, notFound, badRequest, conflict, forbidden, dec, toDec, dateOnly, ymd } from '../../lib/core.js';
-import { audit, notify, nextNumber, getSetting, setSetting } from '../../lib/services.js';
+import { audit, notify, nextNumber, getSetting, setSetting, usersWithPermission } from '../../lib/services.js';
 import { sha256, randomToken } from '../../lib/security.js';
 import { AuthUser, currentUser, can, assertCan, staffOnly, requirePermission } from '../../middleware/auth.js';
 import { postJournal, reverseJournal, accountMap, configuredAccounts, financeLock } from './ledger.js';
@@ -17,6 +17,7 @@ import { createApproval, registerApprovalEffects } from '../approvals/service.js
 import { renderInvoicePdf } from './pdf.js';
 import { invoiceSchema, issueInvoice, saveDraft, draftInput, previewInvoice, clientBilling, billingOverrideSchema } from './invoices.js';
 import { onInvoicePayment } from '../crm/serviceCycles.js';
+import { userNames } from '../campaigns/service.js';
 
 export const financeRouter = Router();
 financeRouter.use('/finance', staffOnly);
@@ -198,7 +199,10 @@ async function invoiceWithBalance(id: number) {
   const paid = inv.receipts.filter((r) => !r.voidJournalId).reduce((a, r) => a + dec(r.amount), 0);
   const voidIds = inv.receipts.flatMap((r) => (r.voidJournalId ? [r.voidJournalId] : []));
   const refundIds = new Set(voidIds.length ? (await prisma.journal.findMany({ where: { id: { in: voidIds }, kind: 'refund' }, select: { id: true } })).map((j) => j.id) : []);
-  return { ...inv, receipts: inv.receipts.map((r) => ({ ...r, refunded: !!r.voidJournalId && refundIds.has(r.voidJournalId) })), paid: toDec(paid), balance: toDec(outstanding(dec(inv.total), inv.receipts.map((r) => ({ amount: dec(r.amount), voided: !!r.voidJournalId })))) };
+  const reviewers = await userNames(inv.submissions.map((s) => s.reviewedById));
+  const last = inv.submissions[0];
+  const stage = paymentStage({ status: inv.status, pendingSlips: inv.submissions.filter((s) => s.status === 'Pending').length, lastSlipRejected: last?.status === 'Rejected' });
+  return { ...inv, paymentStage: stage, submissions: inv.submissions.map((s) => ({ ...s, reviewedBy: s.reviewedById ? reviewers[s.reviewedById] ?? null : null })), receipts: inv.receipts.map((r) => ({ ...r, refunded: !!r.voidJournalId && refundIds.has(r.voidJournalId) })), paid: toDec(paid), balance: toDec(outstanding(dec(inv.total), inv.receipts.map((r) => ({ amount: dec(r.amount), voided: !!r.voidJournalId })))) };
 }
 
 financeRouter.get('/finance/invoices/:id', route(async (req, res) => {
@@ -281,6 +285,7 @@ financeRouter.post('/finance/invoices/:id/refund-void', route(async (req, res) =
 }));
 
 /** Receipt with row lock on the invoice: concurrent or double submissions cannot overpay. */
+const PAYMENT_METHODS = ['Bank transfer', 'Cash', 'Cheque', 'Card', 'Online', 'Other'] as const;
 export async function recordReceipt(tx: Tx, u: AuthUser, invoiceId: number, b: { amount: number; date: string; bankAccount: string; reference?: string; method?: string; requestKey: string; submissionId?: number }) {
   await financeLock(tx);
   await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${invoiceId} FOR UPDATE`;
@@ -307,7 +312,7 @@ export async function recordReceipt(tx: Tx, u: AuthUser, invoiceId: number, b: {
 financeRouter.post('/finance/invoices/:id/receipts', route(async (req, res) => {
   const u = currentUser(req);
   assertCan(u, 'finance.receipts.manage');
-  const b = z.object({ amount: money, date: isoDate, bankAccount: z.string().max(20), reference: z.string().max(190).optional(), method: z.enum(['Bank transfer', 'Cash', 'Cheque', 'Card', 'Online', 'Other']).optional(), requestKey: rk }).parse(req.body);
+  const b = z.object({ amount: money, date: isoDate, bankAccount: z.string().max(20), reference: z.string().max(190).optional(), method: z.enum(PAYMENT_METHODS).optional(), requestKey: rk }).parse(req.body);
   const r = await prisma.$transaction((tx) => recordReceipt(tx, u, intParam(req.params.id), b));
   res.status(201).json({ data: r });
 }));
@@ -346,18 +351,38 @@ financeRouter.post('/finance/invoice-links/:id/revoke', route(async (req, res) =
   await prisma.invoiceLink.update({ where: { id: intParam(req.params.id) }, data: { revoked: true } });
   res.json({ ok: true });
 }));
+/** Slips clients sent. Nothing is posted to cash or bank until finance verifies one. */
+financeRouter.get('/finance/payment-submissions', route(async (req, res) => {
+  assertCan(currentUser(req), 'finance.view');
+  const { status } = z.object({ status: z.enum(['Pending', 'Accepted', 'Rejected']).default('Pending') }).parse(req.query);
+  const rows = await prisma.paymentSubmission.findMany({ where: { status }, include: { invoice: { select: { id: true, number: true, client: { select: { name: true } } } } }, orderBy: { createdAt: status === 'Pending' ? 'asc' : 'desc' }, take: 200 });
+  res.json({ data: rows });
+}));
 financeRouter.post('/finance/payment-submissions/:id/review', route(async (req, res) => {
   const u = currentUser(req);
   assertCan(u, 'finance.receipts.manage');
-  const b = z.object({ decision: z.enum(['accept', 'reject']), note: z.string().max(2000).optional(), bankAccount: z.string().max(20).optional(), requestKey: rk.optional() }).parse(req.body);
+  const b = z.object({ decision: z.enum(['accept', 'reject']), note: z.string().trim().max(2000).optional(), bankAccount: z.string().max(20).optional(), requestKey: rk.optional(), amount: money.optional(), date: isoDate.optional(), method: z.enum(PAYMENT_METHODS).default('Bank transfer') }).parse(req.body);
+  if (b.decision === 'reject' && (b.note ?? '').length < 3) throw badRequest('Record why the payment slip is rejected.');
+  const id = intParam(req.params.id);
   const out = await prisma.$transaction(async (tx) => {
-    const s = await tx.paymentSubmission.findUniqueOrThrow({ where: { id: intParam(req.params.id) } });
+    // Lock the slip so two reviewers (or a double click) cannot both post it.
+    await tx.$queryRaw`SELECT id FROM payment_submissions WHERE id = ${id} FOR UPDATE`;
+    const s = await tx.paymentSubmission.findUniqueOrThrow({ where: { id }, include: { invoice: { select: { number: true, client: { select: { name: true, accountManagerId: true } } } } } });
     if (s.status !== 'Pending') throw conflict('This submission has already been reviewed.');
+    // The verified amount is what actually arrived; the client's own figure stays on the slip.
+    const verified = b.amount ?? dec(s.amount);
     if (b.decision === 'accept') {
+      if (verified <= 0) throw badRequest('Enter the amount that was received.');
+      if (verified !== dec(s.amount) && (b.note ?? '').length < 3) throw badRequest('Explain why the verified amount differs from the slip.');
       if (!b.bankAccount || !b.requestKey) throw badRequest('Choose the bank account the money was received into.');
-      await recordReceipt(tx, u, s.invoiceId, { amount: dec(s.amount), date: ymd(s.paymentDate)!, bankAccount: b.bankAccount, reference: s.reference, method: 'Bank transfer', requestKey: b.requestKey, submissionId: s.id });
+      await recordReceipt(tx, u, s.invoiceId, { amount: verified, date: b.date ?? ymd(s.paymentDate)!, bankAccount: b.bankAccount, reference: s.reference, method: b.method, requestKey: b.requestKey, submissionId: s.id });
     }
-    return tx.paymentSubmission.update({ where: { id: s.id }, data: { status: b.decision === 'accept' ? 'Accepted' : 'Rejected', reviewNote: b.note, reviewedById: u.id, reviewedAt: new Date() } });
+    const accepted = b.decision === 'accept';
+    const row = await tx.paymentSubmission.update({ where: { id: s.id }, data: { status: accepted ? 'Accepted' : 'Rejected', ...(accepted ? { verifiedAmount: toDec(verified), method: b.method } : {}), reviewNote: b.note, reviewedById: u.id, reviewedAt: new Date() } });
+    await audit(tx, u.id, accepted ? 'payment.verified' : 'payment.rejected', 'invoice', s.invoiceId, { submissionId: s.id, claimed: s.amount, verified: accepted ? toDec(verified) : null, reference: s.reference, bankAccount: accepted ? b.bankAccount : null, note: b.note }, req.ip);
+    const people = [...(await usersWithPermission('finance.invoices.manage', tx)), ...(await usersWithPermission('finance.receipts.manage', tx)), s.invoice.client.accountManagerId].filter((x) => x !== u.id);
+    await notify({ userIds: people, type: accepted ? 'payment.verified' : 'payment.rejected', title: `Payment ${accepted ? 'verified' : 'rejected'}: ${s.invoice.number}`, body: accepted ? `${s.invoice.client.name} · LKR ${toDec(verified)} · ref ${s.reference}. Verified by ${u.name}.` : `${s.invoice.client.name} · ref ${s.reference}. ${b.note}`, entityType: 'invoice', entityId: s.invoiceId, link: `/finance/invoices/${s.invoiceId}`, dedupeKey: `slip-${s.id}-${b.decision}` }, tx);
+    return row;
   });
   res.json({ data: out });
 }));

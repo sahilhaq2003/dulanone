@@ -6,13 +6,14 @@
  */
 import { Router } from 'express';
 import { z } from 'zod';
-import { CALL_OUTCOMES, localDate, addDays } from '@dulan/domain';
-import { prisma, route, intParam, notFound, badRequest, forbidden, unprocessable, dateOnly, ymd, Prisma } from '../../lib/core.js';
+import { CALL_OUTCOMES, COMMUNICATION_METHODS, COMMUNICATION_STATUSES, followUpAnyTimeToday, followUpState, localDate, addDays } from '@dulan/domain';
+import { prisma, route, intParam, notFound, badRequest, conflict, forbidden, unprocessable, dateOnly, ymd, Prisma } from '../../lib/core.js';
 import { audit, activity, notify, usersWithPermission } from '../../lib/services.js';
 import { currentUser, can, staffOnly, AuthUser } from '../../middleware/auth.js';
 import { resourceDef, scopeWhere } from '../resources/router.js';
 import { userNames } from '../campaigns/service.js';
 import { emailSchema, emailData } from '../research/router.js';
+import { communicationHistory, communicationSummaries, isOverdue, localDateTime, notifyNewFollowUp, notifyOwnerChange, recordCommunication } from '../leads/service.js';
 
 export const pipelineRouter = Router();
 pipelineRouter.use('/sales', staffOnly);
@@ -48,12 +49,16 @@ pipelineRouter.get('/sales/leads/:id/profile', route(async (req, res) => {
     research ? prisma.fileObject.findMany({ where: { entityType: 'lead_research', entityId: research.id, deletedAt: null }, select: { id: true, filename: true, sizeBytes: true, createdAt: true } }) : [],
     calls.length ? prisma.fileObject.findMany({ where: { entityType: 'sales_call', entityId: { in: calls.map((c) => c.id) }, deletedAt: null }, select: { id: true, entityId: true, filename: true, mime: true, sizeBytes: true } }) : [],
   ]);
-  const names = await userNames([lead.ownerId, lead.approvedById, research?.researcherId, ...emails.map((e) => e.userId), ...calls.map((c) => c.userId), ...meetings.map((m) => m.organizerId), ...probability.map((p) => p.userId), ...timeline.map((t) => t.userId)]);
+  const [communications, summary, reminders] = await Promise.all([
+    communicationHistory({ leadId: lead.id }), communicationSummaries('leadId', [lead.id]),
+    prisma.emailOutbox.findMany({ where: { leadId: lead.id }, select: { id: true, recipient: true, subject: true, status: true, attempts: true, lastError: true, sentAt: true, createdAt: true, followUpAt: true }, orderBy: { createdAt: 'desc' }, take: 50 }),
+  ]);
+  const names = await userNames([lead.ownerId, lead.followUpClosedById, lead.approvedById, research?.researcherId, ...emails.map((e) => e.userId), ...calls.map((c) => c.userId), ...meetings.map((m) => m.organizerId), ...probability.map((p) => p.userId), ...timeline.map((t) => t.userId)]);
   const owner = lead.ownerId === u.id;
   const canEdit = can(u, 'leads.edit') && !!(await prisma.lead.findFirst({ where: { AND: [{ id: lead.id }, scopeWhere(leadDef, u, 'leads.edit')] }, select: { id: true } }));
   res.json({
     data: {
-      lead: { ...lead, nextFollowUpAt: lead.nextFollowUpAt }, stages, campaign, names,
+      lead: { ...lead, nextFollowUpAt: lead.nextFollowUpAt }, stages, campaign, names, communications, comm: summary.get(lead.id), reminders,
       research: research ? { ...research, files: researchFiles } : null,
       emails: emails.map((e) => ({ ...e, user: e.userId ? names[e.userId] : null, files: emailFiles.filter((f) => f.entityId === e.id) })),
       calls: calls.map((c) => ({ ...c, user: names[c.userId] ?? null, files: callFiles.filter((f) => f.entityId === c.id) })),
@@ -64,6 +69,42 @@ pipelineRouter.get('/sales/leads/:id/profile', route(async (req, res) => {
       callOutcomes: CALL_OUTCOMES,
     },
   });
+}));
+
+// ------------------------------------------------------------------ outreach & follow-ups
+/** WhatsApp / email / contact form, recorded by the employee (not verified delivery). */
+export const communicationSchema = z.object({ method: z.enum(COMMUNICATION_METHODS), status: z.enum(COMMUNICATION_STATUSES).default('confirmed'), notes: z.string().trim().max(2000).nullish() });
+pipelineRouter.post('/sales/leads/:id/communications', route(async (req, res) => {
+  const u = currentUser(req);
+  const lead = await scopedLead(u, intParam(req.params.id), 'leads.edit');
+  const b = communicationSchema.parse(req.body);
+  const r = await recordCommunication({ leadId: lead.id, researchId: lead.researchId, campaignId: lead.campaignId }, u, { ...b, recipient: lead.email });
+  res.status(r.duplicate ? 200 : 201).json({ data: r });
+}));
+
+/** Schedule, complete or cancel the lead's follow-up. Completing can schedule the next one in the same step. */
+pipelineRouter.post('/sales/leads/:id/follow-up', route(async (req, res) => {
+  const u = currentUser(req);
+  const lead = await scopedLead(u, intParam(req.params.id), 'leads.edit');
+  const b = z.object({ action: z.enum(['schedule', 'complete', 'cancel']), at: z.string().datetime({ offset: true }).nullish(), note: z.string().trim().max(2000).nullish() }).parse(req.body);
+  if (lead.stage.isWon || lead.stage.isLost) throw unprocessable('This lead is closed. Reopen it before changing the follow-up.');
+  const at = b.at ? new Date(b.at) : null;
+  if (at && at <= new Date()) throw badRequest('Choose a follow-up time in the future.');
+  if (b.action === 'schedule' && !at) throw badRequest('Choose the follow-up date and time.');
+  if (b.action !== 'schedule' && !lead.nextFollowUpAt) throw unprocessable('There is no scheduled follow-up.');
+  if (b.action === 'cancel' && (b.note ?? '').length < 3) throw badRequest('Record why the follow-up is cancelled.');
+  const closing = b.action !== 'schedule';
+  const next = b.action === 'cancel' ? null : at;
+  await prisma.$transaction(async (tx) => {
+    // The date check makes a double click, or two people closing the same follow-up, count once.
+    const done = await tx.lead.updateMany({ where: { id: lead.id, nextFollowUpAt: lead.nextFollowUpAt }, data: { nextFollowUpAt: next, ...(closing ? { followUpStatus: b.action === 'complete' ? 'completed' : 'cancelled', lastFollowUpAt: lead.nextFollowUpAt, followUpClosedAt: new Date(), followUpClosedById: u.id } : {}) } });
+    if (!done.count) throw conflict('This follow-up was just changed by someone else. Refresh and try again.');
+    const text = b.action === 'complete' ? 'Follow-up completed' : b.action === 'cancel' ? 'Follow-up cancelled' : `Follow-up ${lead.nextFollowUpAt ? 'rescheduled' : 'scheduled'} for ${localDateTime(at!)}`;
+    await activity(tx, 'lead', lead.id, u.id, `${text}${b.note ? `: ${b.note}` : ''}${b.action === 'complete' && next ? ` · next follow-up ${localDateTime(next)}` : ''}`, 'followup', { action: b.action, from: lead.nextFollowUpAt, to: next });
+    await audit(tx, u.id, `leads.followup_${b.action}`, 'leads', lead.id, { from: lead.nextFollowUpAt, to: next, note: b.note }, req.ip);
+  });
+  if (next) await notifyNewFollowUp(lead, next, u.id);
+  res.json({ ok: true });
 }));
 
 // ------------------------------------------------------------------ activities
@@ -77,6 +118,7 @@ pipelineRouter.post('/sales/leads/:id/emails', route(async (req, res) => {
     if (data.followUpDate) await tx.lead.update({ where: { id: lead.id }, data: { nextFollowUpAt: data.followUpDate } });
     return row;
   });
+  if (data.followUpDate) await notifyNewFollowUp(lead, data.followUpDate, u.id);
   res.status(201).json({ data: e });
 }));
 
@@ -148,12 +190,13 @@ pipelineRouter.post('/sales/leads/:id/calls', route(async (req, res) => {
   const call = await prisma.$transaction(async (tx) => {
     const row = await tx.salesCall.create({ data: { leadId: lead.id, userId: u.id, callAt: new Date(b.callAt), duration: b.duration, outcome: b.outcome, contactPerson: b.contactPerson, customerResponse: b.customerResponse, requirements: b.requirements, objections: b.objections, followUpDate: b.followUpDate ? dateOnly(b.followUpDate) : null, remarks: b.remarks, recordingUrl: b.recordingUrl || null, recordingConfirmed: b.recordingConfirmed, notes: [b.customerResponse, b.remarks].filter(Boolean).join(' — ') || null } });
     const data: Prisma.LeadUpdateInput = { lastCallAt: new Date(b.callAt), lastCallOutcome: b.outcome };
-    if (b.followUpDate) data.nextFollowUpAt = dateOnly(b.followUpDate);
+    if (b.followUpDate) data.nextFollowUpAt = dateOnly(b.followUpDate); // replaces the follow-up this call was for
     if (b.requirements?.trim()) data.requirements = [lead.requirements, `${ymd(new Date(b.callAt))}: ${b.requirements}`].filter(Boolean).join('\n');
     await tx.lead.update({ where: { id: lead.id }, data });
     await activity(tx, 'lead', lead.id, u.id, `Call (${b.duration} min) — ${b.outcome}${b.contactPerson ? ` with ${b.contactPerson}` : ''}${b.customerResponse ? `: ${b.customerResponse}` : ''}${b.objections ? ` · Objections: ${b.objections}` : ''}${b.recordingConfirmed ? ' · Recording added to OneDrive' : ''}`, 'call', { salesCallId: row.id });
     return row;
   });
+  if (b.followUpDate) await notifyNewFollowUp(lead, dateOnly(b.followUpDate), u.id);
   res.status(201).json({ data: call });
 }));
 
@@ -180,6 +223,7 @@ pipelineRouter.put('/sales/leads/:id/details', route(async (req, res) => {
   const data: Prisma.LeadUpdateInput = {};
   if (b.requirements !== undefined) data.requirements = b.requirements;
   if (b.nextFollowUpAt !== undefined) data.nextFollowUpAt = b.nextFollowUpAt ? new Date(`${b.nextFollowUpAt}T03:30:00.000Z`) : null;
+  if (b.nextFollowUpAt === null && lead.nextFollowUpAt) Object.assign(data, { followUpStatus: 'cancelled', lastFollowUpAt: lead.nextFollowUpAt, followUpClosedAt: new Date(), followUpClosedById: u.id });
   if (b.priority !== undefined) data.priority = b.priority;
   await prisma.$transaction(async (tx) => {
     await tx.lead.update({ where: { id: lead.id }, data });
@@ -218,7 +262,9 @@ pipelineRouter.post('/sales/leads/:id/reassign', route(async (req, res) => {
     await activity(tx, 'lead', lead.id, u.id, `Reassigned ${lead.ownerId ? names[lead.ownerId] : 'unassigned'} (${lead.commMethod ?? '—'}) → ${owner.name} (${b.commMethod === 'email' ? 'email communication' : 'outbound calling'}): ${b.reason}`, 'assignment', { from: lead.ownerId, to: owner.id });
     await audit(tx, u.id, 'leads.reassigned', 'leads', lead.id, { from: lead.ownerId, to: owner.id, fromMethod: lead.commMethod, toMethod: b.commMethod, reason: b.reason }, req.ip);
   });
-  await notify({ userIds: [owner.id], type: 'lead.reassigned', title: `Lead reassigned to you: ${lead.name}`, body: `${b.commMethod === 'email' ? 'Continue by email' : 'Contact by phone'} — ${b.reason}`, entityType: 'lead', entityId: lead.id, link: `/sales/leads/${lead.id}` });
+  const how = `${b.commMethod === 'email' ? 'Continue by email' : 'Contact by phone'} — ${b.reason}`;
+  await notifyOwnerChange(lead, lead.ownerId, owner.id, u, how);
+  if (owner.id === lead.ownerId && owner.id !== u.id) await notify({ userIds: [owner.id], type: 'lead.reassigned', title: `Communication method changed: ${lead.name}`, body: how, entityType: 'lead', entityId: lead.id, link: `/sales/leads/${lead.id}` });
   res.json({ ok: true });
 }));
 
@@ -243,7 +289,6 @@ pipelineRouter.get('/sales/lead-management', route(async (req, res) => {
   const won = stages.filter((s) => s.isWon).map((s) => s.id), lost = stages.filter((s) => s.isLost).map((s) => s.id);
   // Active pipeline (all leads, any source) — point-in-time.
   const active = await prisma.lead.findMany({ where: { archived: false, stageId: { notIn: [...won, ...lost] } }, select: { id: true, ownerId: true, winProbability: true, nextFollowUpAt: true, commMethod: true, businessType: true } });
-  const startToday = new Date(`${t}T00:00:00+05:30`);
   const cohort = approved.map((a) => a.lead).filter(Boolean) as NonNullable<(typeof approved)[number]['lead']>[];
   const converted = cohort.filter((l) => l.stage.isWon).length;
   const lostCount = cohort.filter((l) => l.stage.isLost).length;
@@ -253,7 +298,7 @@ pipelineRouter.get('/sales/lead-management', route(async (req, res) => {
     const mine = active.filter((l) => l.ownerId === n);
     const assigned = cohort.filter((l) => l.ownerId === n);
     const probs = mine.map((l) => l.winProbability).filter((x): x is number => x != null);
-    return { userId: n, name, activeLeads: mine.length, overdue: mine.filter((l) => l.nextFollowUpAt && l.nextFollowUpAt < startToday).length, approvedAssigned: assigned.length, converted: assigned.filter((l) => l.stage.isWon).length, conversionRate: pct(assigned.filter((l) => l.stage.isWon).length, assigned.length), avgProbability: probs.length ? Math.round(probs.reduce((a, b) => a + b, 0) / probs.length) : null };
+    return { userId: n, name, activeLeads: mine.length, overdue: mine.filter((l) => isOverdue(l)).length, approvedAssigned: assigned.length, converted: assigned.filter((l) => l.stage.isWon).length, conversionRate: pct(assigned.filter((l) => l.stage.isWon).length, assigned.length), avgProbability: probs.length ? Math.round(probs.reduce((a, b) => a + b, 0) / probs.length) : null };
   }).sort((a, b) => b.activeLeads - a.activeLeads);
   const industries = new Map<string, { industry: string; approved: number; converted: number }>();
   for (const a of approved) { const k = a.industry || 'Unspecified'; const row = industries.get(k) ?? { industry: k, approved: 0, converted: 0 }; row.approved++; if (a.lead?.stage.isWon) row.converted++; industries.set(k, row); }
@@ -265,8 +310,8 @@ pipelineRouter.get('/sales/lead-management', route(async (req, res) => {
         researched, pending, approved: approved.length, rejected,
         emailLeads: active.filter((l) => l.commMethod === 'email').length, outboundLeads: active.filter((l) => l.commMethod === 'outbound').length,
         activeLeads: active.length, highProbability: active.filter((l) => (l.winProbability ?? 0) >= 70).length,
-        converted, lost: lostCount, pendingFollowUps: active.filter((l) => l.nextFollowUpAt && l.nextFollowUpAt >= startToday).length,
-        overdueFollowUps: active.filter((l) => l.nextFollowUpAt && l.nextFollowUpAt < startToday).length,
+        converted, lost: lostCount, pendingFollowUps: active.filter((l) => l.nextFollowUpAt && !isOverdue(l)).length,
+        overdueFollowUps: active.filter((l) => isOverdue(l)).length,
         avgProbability: probs.length ? Math.round(probs.reduce((a, b) => a + b, 0) / probs.length) : null, conversionRate: pct(converted, approved.length),
       },
       employee, industries: [...industries.values()].map((r) => ({ ...r, conversionRate: pct(r.converted, r.approved) })).sort((a, b) => b.approved - a.approved),
@@ -281,8 +326,7 @@ pipelineRouter.get('/sales/lead-management', route(async (req, res) => {
 pipelineRouter.get('/sales/my-leads', route(async (req, res) => {
   const u = currentUser(req);
   if (!can(u, 'leads.view')) throw forbidden();
-  const t = today();
-  const startToday = new Date(`${t}T00:00:00+05:30`), endToday = new Date(`${addDays(t, 1)}T00:00:00+05:30`);
+  const dueToday = (l: { nextFollowUpAt: Date | null }) => followUpState(l) === 'today';
   const leads = await prisma.lead.findMany({ where: { ownerId: u.id, archived: false }, select: { id: true, referenceNo: true, name: true, contactPerson: true, phone: true, priority: true, commMethod: true, winProbability: true, nextFollowUpAt: true, assignedAt: true, updatedAt: true, stage: { select: { name: true, isWon: true, isLost: true } } }, orderBy: { updatedAt: 'desc' }, take: 500 });
   const open = leads.filter((l) => !l.stage.isWon && !l.stage.isLost);
   const ids = leads.map((l) => l.id);
@@ -296,10 +340,10 @@ pipelineRouter.get('/sales/my-leads', route(async (req, res) => {
   const leadName = new Map(leads.map((l) => [l.id, l.name]));
   res.json({
     data: {
-      kpis: { assigned: open.length, newAssignments: open.filter((l) => l.assignedAt && l.assignedAt > new Date(Date.now() - 7 * 86400_000)).length, today: open.filter((l) => l.nextFollowUpAt && l.nextFollowUpAt >= startToday && l.nextFollowUpAt < endToday).length, overdue: open.filter((l) => l.nextFollowUpAt && l.nextFollowUpAt < startToday).length, avgProbability: probs.length ? Math.round(probs.reduce((a, b) => a + b, 0) / probs.length) : null, converted: convertedMine, conversionRate: pct(convertedMine, assignedTotal || leads.length) },
+      kpis: { assigned: open.length, newAssignments: open.filter((l) => l.assignedAt && l.assignedAt > new Date(Date.now() - 7 * 86400_000)).length, today: open.filter(dueToday).length, overdue: open.filter((l) => isOverdue(l)).length, avgProbability: probs.length ? Math.round(probs.reduce((a, b) => a + b, 0) / probs.length) : null, converted: convertedMine, conversionRate: pct(convertedMine, assignedTotal || leads.length) },
       newAssignments: open.filter((l) => l.assignedAt && l.assignedAt > new Date(Date.now() - 7 * 86400_000)),
-      todayFollowUps: open.filter((l) => l.nextFollowUpAt && l.nextFollowUpAt >= startToday && l.nextFollowUpAt < endToday),
-      overdue: open.filter((l) => l.nextFollowUpAt && l.nextFollowUpAt < startToday).sort((a, b) => +a.nextFollowUpAt! - +b.nextFollowUpAt!),
+      todayFollowUps: open.filter(dueToday),
+      overdue: open.filter((l) => isOverdue(l)).sort((a, b) => +a.nextFollowUpAt! - +b.nextFollowUpAt!),
       highPriority: open.filter((l) => l.priority === 'High'),
       meetings: meetings.map((m) => ({ ...m, leadName: m.leadId ? leadName.get(m.leadId) ?? null : null })),
       recent: recent.map((a) => ({ id: a.id, at: a.createdAt, kind: a.kind, body: a.body, leadId: a.entityId, leadName: leadName.get(a.entityId) ?? '' })),
@@ -308,15 +352,15 @@ pipelineRouter.get('/sales/my-leads', route(async (req, res) => {
   });
 }));
 
-/** Daily follow-up reminders for lead owners (upcoming today / overdue). Called by the worker sweep. */
+/** Daily reminder of the follow-ups due today. Overdue ones are handled by overdueFollowUpSweep every few minutes. */
 export async function followUpSweep(): Promise<number> {
   const t = today();
-  const endToday = new Date(`${addDays(t, 1)}T00:00:00+05:30`), startToday = new Date(`${t}T00:00:00+05:30`);
+  const endToday = new Date(`${addDays(t, 1)}T00:00:00+05:30`);
   const stages = await prisma.pipelineStage.findMany({ where: { OR: [{ isWon: true }, { isLost: true }] }, select: { id: true } });
-  const leads = await prisma.lead.findMany({ where: { archived: false, ownerId: { not: null }, nextFollowUpAt: { lt: endToday }, stageId: { notIn: stages.map((s) => s.id) }, OR: [{ campaignId: null }, { campaign: { kind: { not: 'trial' } } }] }, select: { id: true, name: true, ownerId: true, nextFollowUpAt: true }, take: 5000 });
+  const leads = await prisma.lead.findMany({ where: { archived: false, ownerId: { not: null }, nextFollowUpAt: { gte: followUpAnyTimeToday(), lt: endToday }, stageId: { notIn: stages.map((s) => s.id) } }, select: { id: true, name: true, ownerId: true, nextFollowUpAt: true }, take: 5000 });
   for (const l of leads) {
-    const overdue = l.nextFollowUpAt! < startToday;
-    await notify({ userIds: [l.ownerId], type: overdue ? 'lead.followup_overdue' : 'lead.followup_due', title: `${overdue ? 'Overdue follow-up' : 'Follow-up today'}: ${l.name}`, body: overdue ? `Was due ${ymd(l.nextFollowUpAt)}.` : 'Contact the customer today and record the outcome.', entityType: 'lead', entityId: l.id, link: `/sales/leads/${l.id}`, dedupeKey: `lead-fu-${l.id}-${t}` });
+    if (isOverdue(l)) continue;
+    await notify({ userIds: [l.ownerId], type: 'lead.followup_due', title: `Follow-up today: ${l.name}`, body: 'Contact the customer today and record the outcome.', entityType: 'lead', entityId: l.id, link: `/sales/leads/${l.id}`, dedupeKey: `lead-fu-${l.id}-${t}` });
   }
   return leads.length;
 }

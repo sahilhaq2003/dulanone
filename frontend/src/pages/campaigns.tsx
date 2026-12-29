@@ -15,6 +15,8 @@ import {
 import { RESOURCE_MAP, LEAD_CAMPAIGN_STATUSES, CLOSED_LEAD_STATUSES } from '@dulan/domain';
 import { get, post, put, download, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
+import { whatsappLink } from '@/lib/whatsapp';
+import { usePersistentState } from '@/lib/usePersistentState';
 import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, Pagination, Select, Sheet, Skeleton, TabsBar, TabPanel, Textarea, statusTone } from '@/components/ui';
 import { ResourceForm, RefSelect } from '@/modules/resources/ResourceForm';
 import { RecordDeleteButtons } from '@/modules/resources/ResourcePages';
@@ -29,13 +31,7 @@ import { PackageProposals, CampaignAccessButton } from './campaignExtras';
 export function fillTemplate(body: string, v: Record<string, string | null | undefined>): string {
   return body.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k: string) => v[k] ?? m);
 }
-/** wa.me link for a Sri Lankan or international number. */
-export function whatsappLink(phone?: string | null, text?: string): string | null {
-  const d = (phone ?? '').replace(/\D/g, '');
-  if (d.length < 9) return null;
-  const intl = d.startsWith('94') ? d : d.startsWith('0') ? `94${d.slice(1)}` : d.length === 9 ? `94${d}` : d;
-  return `https://wa.me/${intl}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
-}
+export { whatsappLink };
 export async function copyText(text: string, label = 'Copied to clipboard') {
   try { await navigator.clipboard.writeText(text); toast.success(label); } catch { toast.error('Copy failed — select the text and copy it manually.'); }
 }
@@ -255,11 +251,12 @@ type PickedLead = { id: number; name: string; referenceNo: string; ownerId: numb
 const pickLead = (r: any): PickedLead => ({ id: r.id, name: r.name, referenceNo: r.referenceNo, ownerId: r.ownerId ?? null, ownerName: r.ownerName ?? null });
 const LEADS_PAGE_SIZE = 50;
 
+const NO_LEAD_FILTERS = { q: '', status: '', owner: '', track: '' };
 function LeadsTab({ campaign }: { campaign: any }) {
   const { can } = useAuth();
   const qc = useQueryClient();
   const [sp, setSp] = useSearchParams();
-  const [filters, setFiltersState] = useState({ q: '', status: '', owner: '', track: '' });
+  const [filters, setFiltersState] = usePersistentState(`campaign-leads:${campaign.id}`, NO_LEAD_FILTERS);
   const [page, setPage] = useState(1);
   const setFilters = (f: typeof filters) => { setFiltersState(f); setPage(1); };
   const [adding, setAdding] = useState(false);
@@ -299,6 +296,7 @@ function LeadsTab({ campaign }: { campaign: any }) {
           <Select aria-label="Owner" value={filters.owner} onChange={(e) => setFilters({ ...filters, owner: e.target.value })}><option value="">All owners</option><option value="me">My leads</option><option value="none">Unassigned</option></Select>
           <Select aria-label="Track" value={filters.track} onChange={(e) => setFilters({ ...filters, track: e.target.value })}><option value="">In & outbound</option><option value="inbound">Inbound</option><option value="outbound">Outbound</option></Select>
         </div>
+        {filtered && <Button variant="ghost" size="sm" onClick={() => setFilters(NO_LEAD_FILTERS)}><XCircle className="h-4 w-4" />Reset filters</Button>}
         {can('leads.create') && <Button className="sm:ml-auto" onClick={() => setAdding(true)} disabled={!campaign.acceptsIntake && !can('campaigns.manage')}><Plus className="h-4 w-4" />{campaign.kind === 'trial' ? 'Add screened applicant' : 'Add lead'}</Button>}
       </div>
       {campaign.kind === 'trial' && <p className="text-xs text-subtle">Only applicants that passed screening in Meta Leads Center are added here. Sequence: WhatsApp intro now → information pack after 1 day without reply → call 2 days after the pack → disqualify after a logged unanswered final call.</p>}
@@ -502,7 +500,7 @@ function LeadDrawer({ leadId, campaign, onClose, onChanged }: { leadId: number |
   const [dialog, setDialog] = useState<null | 'call' | 'book' | 'status' | 'assign' | 'note'>(null);
   const [busy, setBusy] = useState(false);
   const l = q.data?.data;
-  const refresh = () => { q.refetch(); onChanged(); qc.invalidateQueries({ queryKey: ['campaign', campaign.id] }); };
+  const refresh = () => { q.refetch(); onChanged(); for (const key of [['campaign', campaign.id], ['pipeline'], ['my-leads'], ['role-dashboard']]) qc.invalidateQueries({ queryKey: key }); };
   async function act(path: string, body: Record<string, unknown>, ok: string) {
     setBusy(true);
     try { await post(path, body); toast.success(ok); setDialog(null); refresh(); } catch (e) { toast.error(errMsg(e)); } finally { setBusy(false); }

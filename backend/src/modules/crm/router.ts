@@ -12,6 +12,7 @@ import { prisma, route, intParam, notFound, badRequest, conflict, forbidden, dec
 import { audit, activity, nextNumber, notify } from '../../lib/services.js';
 import { sha256, randomToken } from '../../lib/security.js';
 import { campaignAccessWhere } from '../campaigns/service.js';
+import { communicationSummaries, notifyNewFollowUp } from '../leads/service.js';
 import { currentUser, can, assertCan, staffOnly } from '../../middleware/auth.js';
 import { resourceDef, scopeWhere } from '../resources/router.js';
 import { createProject } from '../projects/service.js';
@@ -30,13 +31,24 @@ crmRouter.get('/sales/pipeline', route(async (req, res) => {
   assertCan(u, 'sales.pipeline.view');
   const [stages, leads] = await Promise.all([
     prisma.pipelineStage.findMany({ orderBy: { position: 'asc' } }),
-    prisma.lead.findMany({ where: { AND: [scopeWhere(leadDef, u), { archived: false }] }, select: { id: true, name: true, referenceNo: true, stageId: true, budget: true, winProbability: true, nextFollowUpAt: true, owner: { select: { id: true, name: true } }, source: true, contactPerson: true, phone: true, email: true, updatedAt: true }, orderBy: { updatedAt: 'desc' }, take: 2000 }),
+    prisma.lead.findMany({ where: { AND: [scopeWhere(leadDef, u), { archived: false }] }, select: { id: true, name: true, referenceNo: true, stageId: true, budget: true, winProbability: true, nextFollowUpAt: true, followUpStatus: true, priority: true, campaignId: true, introSentAt: true, assignedAt: true, createdAt: true, owner: { select: { id: true, name: true } }, source: true, contactPerson: true, phone: true, email: true, updatedAt: true }, orderBy: { updatedAt: 'desc' }, take: 2000 }),
   ]);
+  const [comm, campaigns] = await Promise.all([
+    communicationSummaries('leadId', leads.map((l) => l.id)),
+    // Names of locked campaigns stay hidden from people without access.
+    prisma.salesCampaign.findMany({ where: { AND: [{ id: { in: [...new Set(leads.map((l) => l.campaignId).filter((x): x is number => !!x))] } }, campaignAccessWhere(u)] }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+  ]);
+  const campaignName = new Map(campaigns.map((c) => [c.id, c.name]));
   const open = leads.filter((l) => !stages.find((s) => s.id === l.stageId)?.isWon && !stages.find((s) => s.id === l.stageId)?.isLost);
   const value = weightedPipeline(open.map((l) => ({ value: dec(l.budget), probability: l.winProbability ?? stages.find((s) => s.id === l.stageId)?.probability ?? 0 })));
   const won = leads.filter((l) => stages.find((s) => s.id === l.stageId)?.isWon).length;
   const lost = leads.filter((l) => stages.find((s) => s.id === l.stageId)?.isLost).length;
-  res.json({ data: { stages, leads }, metrics: { weightedValue: toDec(value), openLeads: open.length, won, lost, conversionPct: conversionRate(won, won + lost) } });
+  const rows = leads.map(({ introSentAt, ...l }) => {
+    const c = comm.get(l.id)!;
+    // Introductions logged before outreach records existed.
+    return { ...l, campaign: l.campaignId ? { id: l.campaignId, name: campaignName.get(l.campaignId) ?? 'Restricted campaign' } : null, comm: { ...c, whatsapp: c.whatsapp ?? introSentAt?.toISOString() ?? null } };
+  });
+  res.json({ data: { stages, leads: rows }, metrics: { weightedValue: toDec(value), openLeads: open.length, won, lost, conversionPct: conversionRate(won, won + lost) } });
 }));
 
 crmRouter.post('/sales/leads/:id/stage', route(async (req, res) => {
@@ -66,6 +78,7 @@ crmRouter.post('/sales/leads/:id/activities', route(async (req, res) => {
     await activity(tx, 'lead', lead.id, u.id, b.body, b.kind);
     if (b.nextFollowUpAt !== undefined) await tx.lead.update({ where: { id: lead.id }, data: { nextFollowUpAt: b.nextFollowUpAt ? new Date(b.nextFollowUpAt) : null } });
   });
+  if (b.nextFollowUpAt) await notifyNewFollowUp(lead, new Date(b.nextFollowUpAt), u.id);
   res.status(201).json({ ok: true });
 }));
 

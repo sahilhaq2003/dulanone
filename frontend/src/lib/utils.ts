@@ -13,6 +13,8 @@ export const hours = (minutes: number) => `${Math.floor(minutes / 60)}h ${String
 export const duration = (seconds: number) => `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 /** Today's date in Asia/Colombo as YYYY-MM-DD. */
 export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+/** Calendar day in Asia/Colombo (YYYY-MM-DD) of a timestamp. */
+export const localDay = (v: string) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(v));
 export const addDays = (d: string, n: number) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 /** datetime-local input value (Colombo) ↔ ISO */
 export const toLocalInput = (iso?: string | null) => (iso ? new Date(new Date(iso).getTime() + 330 * 60000).toISOString().slice(0, 16) : '');

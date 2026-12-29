@@ -36,7 +36,7 @@ const activityLog = () => import('@/pages/activityLog');
 const targets = () => import('@/pages/targets');
 
 const P = {
-  Home: L(roleDash, 'HomeDashboard'), CompanyDashboard: L(dash, 'CompanyDashboard'), MyWorkspace: L(dash, 'MyWorkspace'), Notifications: L(dash, 'NotificationsPage'),
+  Home: L(roleDash, 'HomeDashboard'), CompanyDashboard: L(dash, 'CompanyDashboard'), MyWorkspace: L(dash, 'MyWorkspace'), Notifications: L(() => import('@/pages/notifications'), 'NotificationsPage'),
   Approvals: L(appr, 'ApprovalCentre'), ApprovalDetail: L(appr, 'ApprovalDetail'),
   Pipeline: L(sales, 'PipelinePage'), LeadDetail: L(sales, 'LeadDetail'), ClientWorkspace: L(sales, 'ClientWorkspace'),
   Projects: L(proj, 'ProjectsPage'), ProjectDetail: L(proj, 'ProjectDetail'), Tasks: L(proj, 'TasksPage'), TaskDetail: L(proj, 'TaskDetailPage'),

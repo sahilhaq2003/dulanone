@@ -131,10 +131,11 @@ export function IntegrationsAdmin() {
 }
 
 const SETTING_HELP: Record<string, string> = {
+  'sales.followups.overdueEmails': 'true to email the responsible employee about each overdue follow-up, false to turn these emails off (in-app warnings stay)', 'sales.followups.reminderHours': 'Hours between reminders for the same overdue follow-up (default 24)', 'sales.followups.maxReminders': 'Most reminders per follow-up; 0 = continue until it is completed, cancelled or rescheduled',
   'company.name': 'Legal company name on invoices and reports', 'company.registrationNo': 'Company registration number printed on invoices', 'finance.accounts.clientAdFunds': 'Liability account for client-funded advertising on invoices (default 2160, created on first use)', 'invoice.bank.account': 'Bank account printed on invoices', 'tax.vatEnabled': '1 to allow VAT on invoices (requires tax.vatNumber)', 'tax.vatRate': 'Default VAT %',
   'payroll.epfEmployeePct': 'EPF employee %', 'payroll.epfEmployerPct': 'EPF employer %', 'payroll.etfEmployerPct': 'ETF employer %', 'system.timezone': 'Default timezone', 'time.allowOverlappingEntries': 'true to allow overlapping time entries',
 };
-const SUGGESTED = ['company.name', 'company.tagline', 'company.address', 'company.registrationNo', 'company.email', 'company.phone', 'company.website', 'company.tin', 'invoice.bank.beneficiary', 'invoice.bank.name', 'invoice.bank.branch', 'invoice.bank.account', 'invoice.bank.swift', 'invoice.footer', 'finance.accounts.clientAdFunds', 'tax.vatEnabled', 'tax.vatNumber', 'tax.vatRate', 'payroll.epfEmployeePct', 'payroll.epfEmployerPct', 'payroll.etfEmployerPct', 'finance.fiscalStartMonth', 'system.timezone', 'time.allowOverlappingEntries'];
+const SUGGESTED = ['sales.followups.overdueEmails', 'sales.followups.reminderHours', 'sales.followups.maxReminders', 'company.name', 'company.tagline', 'company.address', 'company.registrationNo', 'company.email', 'company.phone', 'company.website', 'company.tin', 'invoice.bank.beneficiary', 'invoice.bank.name', 'invoice.bank.branch', 'invoice.bank.account', 'invoice.bank.swift', 'invoice.footer', 'finance.accounts.clientAdFunds', 'tax.vatEnabled', 'tax.vatNumber', 'tax.vatRate', 'payroll.epfEmployeePct', 'payroll.epfEmployerPct', 'payroll.etfEmployerPct', 'finance.fiscalStartMonth', 'system.timezone', 'time.allowOverlappingEntries'];
 
 // The canvas editor is large; load it only when its tab is opened.
 const InvoiceTemplateEditor = lazy(() => import('./invoiceTemplate').then((m) => ({ default: m.InvoiceTemplateEditor })));

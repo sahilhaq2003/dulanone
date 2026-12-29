@@ -9,7 +9,8 @@ import { get, del, post, download, Paged } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { Badge, Button, Card, Confirm, DataTable, EmptyState, ErrorState, Input, Modal, PageHeader, Pagination, Select, Sheet, Skeleton, statusTone, ColumnDef } from '@/components/ui';
 import { money, fmtDate, fmtDateTime, titleCase } from '@/lib/utils';
-import { ResourceForm } from './ResourceForm';
+import { usePersistentState } from '@/lib/usePersistentState';
+import { ResourceForm, RefSelect } from './ResourceForm';
 import { FilesPanel } from '@/modules/shared/FilesPanel';
 import { PackageCampaigns } from './PackageCampaigns';
 import { DocumentTile } from '@/modules/shared/DocumentTile';
@@ -58,6 +59,7 @@ export function renderValue(f: FieldDef, v: unknown, labels?: Record<number, str
   }
 }
 
+const NO_FILTERS: Record<string, string> = {};
 export function ResourceListPage({ resourceKey, embedded, presetFilters, title }: { resourceKey?: string; embedded?: boolean; presetFilters?: Record<string, unknown>; title?: string }) {
   const params = useParams();
   const key = resourceKey ?? params.resource!;
@@ -67,8 +69,10 @@ export function ResourceListPage({ resourceKey, embedded, presetFilters, title }
   const qc = useQueryClient();
   const [sp, setSp] = useSearchParams();
   const [page, setPage] = useState(1);
-  const [q, setQ] = useState('');
-  const [filters, setFilters] = useState<Record<string, string>>({});
+  // Lists inside another record (presetFilters) start clean; full lists remember their filters.
+  const saved = presetFilters ? null : `list:${key}`;
+  const [q, setQ] = usePersistentState(saved && `${saved}:q`, '');
+  const [filters, setFilters] = usePersistentState<Record<string, string>>(saved, NO_FILTERS);
   const [sort, setSort] = useState<{ field: string; dir: 'asc' | 'desc' } | undefined>(def?.defaultSort);
   const [editing, setEditing] = useState<Record<string, unknown> | null>(null);
   const [creating, setCreating] = useState(!embedded && sp.get('new') === '1');
@@ -103,6 +107,9 @@ export function ResourceListPage({ resourceKey, embedded, presetFilters, title }
   const Custom = CUSTOM_CREATE[key];
   const canCreate = !!def.permissions.create && can(def.permissions.create) && (!def.readOnly || !!Custom) && (def.key !== 'quotations' || !!Custom);
   const filterFields = def.fields.filter((f) => f.filter && f.type === 'select');
+  // Leads can also be filtered by campaign and owner.
+  const refFilters = key === 'leads' && !presetFilters ? def.fields.filter((f) => f.filter && ['campaignId', 'ownerId'].includes(f.name) && (f.name !== 'campaignId' || can('campaigns.view'))) : [];
+  const filtersActive = !!q || Object.values(filters).some(Boolean);
   const open = (r: Record<string, unknown>) => (DETAIL_ROUTES[key] && !showArchived ? nav(DETAIL_ROUTES[key](r.id as number)) : setEditing(r));
   const canSeeArchived = (def.softDelete === 'archived' || def.softDelete === 'active' || def.softDelete === 'statusArchived') && (can('admin.delete') || (!!def.permissions.delete && can(def.permissions.delete)));
 
@@ -120,6 +127,8 @@ export function ResourceListPage({ resourceKey, embedded, presetFilters, title }
             {f.options!.filter(Boolean).map((o) => <option key={o} value={o}>{titleCase(o)}</option>)}
           </Select>
         ))}
+        {refFilters.map((f) => <div key={f.name} className="w-48"><RefSelect resource={f.ref!.resource} value={Number(filters[f.name]) || null} onChange={(v) => setFilters((x) => ({ ...x, [f.name]: v ? String(v) : '' }))} placeholder={`All ${f.label.toLowerCase()}s`} /></div>)}
+        {filtersActive && <Button variant="ghost" size="sm" onClick={() => { setQ(''); setFilters({}); }}><RotateCcw className="h-4 w-4" />Reset filters</Button>}
         {canSeeArchived && <Button variant={showArchived ? 'primary' : 'outline'} size="sm" onClick={() => setShowArchived((a) => !a)}><Trash2 className="h-4 w-4" />{showArchived ? 'Showing recycle bin' : 'Recycle bin'}</Button>}
         {embedded && canCreate && <Button size="sm" className="ml-auto" onClick={() => setCreating(true)}><Plus className="h-4 w-4" />Add</Button>}
       </div>

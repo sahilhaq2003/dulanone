@@ -15,6 +15,7 @@ import { audit, notify, usersWithPermission } from '../../lib/services.js';
 import { sendExport, Column } from '../../lib/exports.js';
 import { currentUser, can, scope, staffOnly, loadPrincipal, AuthUser } from '../../middleware/auth.js';
 import { campaignAccessWhere } from '../campaigns/service.js';
+import { isOverdue, overdueWhere } from '../leads/service.js';
 import { SOURCES, SOURCE_BY_KEY } from './sources.js';
 import {
   ensureDefaults, targetSettings, saveTargetSettings, workCalendar, visibleTargetWhere, managedUserIds, assertCanAssign, assertCanManageTarget, evalContext, evaluateAll, evaluate,
@@ -145,13 +146,13 @@ targetsRouter.get('/targets/me', route(async (req, res) => {
     .sort((a, b) => severity[a.status]! - severity[b.status]! || pr[a.priority]! - pr[b.priority]! || a.end.localeCompare(b.end)).slice(0, 8)
     .map((e) => ({ id: e.id, name: e.name, kpi: e.kpi, status: e.status, priority: e.priority, todayTarget: e.periodType === 'daily' ? e.remaining : e.requiredPerDay, unit: e.unit, end: e.end, periodType: e.periodType }));
   const closed = (await prisma.pipelineStage.findMany({ where: { OR: [{ isWon: true }, { isLost: true }] }, select: { id: true } })).map((s) => s.id);
-  const endToday = new Date(`${addDays(todayLocal(), 1)}T00:00:00+05:30`), startToday = new Date(`${todayLocal()}T00:00:00+05:30`);
+  const endToday = new Date(`${addDays(todayLocal(), 1)}T00:00:00+05:30`);
   const followUps = await prisma.lead.findMany({ where: { ownerId: u.id, archived: false, nextFollowUpAt: { lt: endToday }, stageId: { notIn: closed } }, select: { id: true, name: true, referenceNo: true, nextFollowUpAt: true, priority: true }, orderBy: { nextFollowUpAt: 'asc' }, take: 50 });
   const entries = await prisma.targetEntry.findMany({ where: { userId: u.id }, orderBy: { createdAt: 'desc' }, take: 20, include: { target: { select: { name: true } } } });
   res.json({
     data: {
       date, ...out, priorities,
-      followUps: { overdue: followUps.filter((l) => l.nextFollowUpAt! < startToday).length, today: followUps.filter((l) => l.nextFollowUpAt! >= startToday).length, list: followUps.slice(0, 12) },
+      followUps: { overdue: followUps.filter((l) => isOverdue(l)).length, today: followUps.filter((l) => !isOverdue(l)).length, list: followUps.slice(0, 12) },
       summary: summarise(all), entries: entries.map((e) => ({ id: e.id, target: e.target.name, entryDate: ymd(e.entryDate), value: Number(e.value), status: e.status, reviewNote: e.reviewNote, note: e.note })),
     },
   });
@@ -810,7 +811,7 @@ export async function targetSweep(): Promise<{ evaluated: number; behind: number
   }
   // Managers: one digest of their team's overdue follow-ups (employees already get one per lead).
   const closed = (await prisma.pipelineStage.findMany({ where: { OR: [{ isWon: true }, { isLost: true }] }, select: { id: true } })).map((s) => s.id);
-  const overdue = await prisma.lead.groupBy({ by: ['ownerId'], where: { archived: false, ownerId: { not: null }, nextFollowUpAt: { lt: new Date(`${today}T00:00:00+05:30`) }, stageId: { notIn: closed } }, _count: { _all: true } });
+  const overdue = await prisma.lead.groupBy({ by: ['ownerId'], where: { archived: false, ownerId: { not: null }, ...overdueWhere(), stageId: { notIn: closed } }, _count: { _all: true } });
   let followUpDigests = 0;
   if (overdue.length) {
     const managers = await prisma.user.findMany({ where: { active: true, kind: 'STAFF', role: { permissions: { some: { permission: { in: ['targets.manage', 'sales.targets.manage', '*'] } } } } }, select: { id: true, sessionVersion: true } });

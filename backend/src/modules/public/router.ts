@@ -41,8 +41,13 @@ publicRouter.post('/public/invoices/:token/proof', upload.single('file'), route(
   if (!mime || !/^(image\/(png|jpeg|webp)|application\/pdf)$/.test(mime)) throw badRequest('Upload a PNG, JPG, WebP or PDF file.');
   const key = `payment-proof/${new Date().toISOString().slice(0, 7)}/${randomToken(24)}`;
   await (await storage()).put(key, req.file.buffer, mime);
-  const requestKey = sha256(`${link.invoiceId}|${b.reference}|${b.amount}|${b.paymentDate}`).slice(0, 64);
-  const existing = await prisma.paymentSubmission.findUnique({ where: { requestKey } });
+  let requestKey = sha256(`${link.invoiceId}|${b.reference}|${b.amount}|${b.paymentDate}`).slice(0, 64);
+  let existing = await prisma.paymentSubmission.findUnique({ where: { requestKey } });
+  // A rejected slip may be sent again (for example with a clearer photo); it becomes a new record.
+  while (existing?.status === 'Rejected') {
+    requestKey = sha256(`${requestKey}|${existing.id}`).slice(0, 64);
+    existing = await prisma.paymentSubmission.findUnique({ where: { requestKey } });
+  }
   if (existing) return res.status(200).json({ ok: true, message: 'We already received this payment confirmation.' });
   await prisma.$transaction(async (tx) => {
     const s = await tx.paymentSubmission.create({ data: { invoiceId: link.invoiceId, amount: b.amount, paymentDate: dateOnly(b.paymentDate), reference: b.reference, payer: b.payer, clientEmail: b.email, note: b.note, requestKey } });

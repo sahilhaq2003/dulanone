@@ -19,6 +19,13 @@
 ## Approvals
 **Approval Centre → Inbox** shows what is waiting for you. Approve, reject (reason required) or request changes. You cannot approve your own requests.
 
+## Leads, outreach and follow-ups
+- **Filters** in the pipeline, lead research, campaign leads, lists and notifications stay as you left them on this device until you change them or press **Reset filters**.
+- **WhatsApp message sent / Email sent / Contact form submitted**: press only after you have sent it. **Open WhatsApp** is logged separately and does not count as a sent message.
+- **Follow-ups**: on the lead, press **Schedule**, **Complete** or **Cancel**. A follow-up is overdue once its date and time (Sri Lanka) have passed. A follow-up with only a date is overdue after that day ends.
+- **Overdue emails** go to the person assigned to the lead, one email per lead, and repeat until the follow-up is completed, cancelled or rescheduled. Administrators change this in Settings (`sales.followups.*`).
+- **Client payment slips** (Finance): check them under Payments. Money reaches the bank account in the ledger only after a slip is verified.
+
 ## Notifications and chat
 The bell shows notifications; set which ones you also want by email under **Notifications → Preferences**. **Internal Chat** has direct, group and project conversations. Clients never see internal chat.
 

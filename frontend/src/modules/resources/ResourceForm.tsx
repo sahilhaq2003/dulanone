@@ -65,7 +65,11 @@ export function ResourceForm({ def, record, onSaved, onCancel, presets }: { def:
     try {
       const path = def.createVia && !editing ? def.createVia : `/r/${def.key}${editing ? `/${record!.id ?? record!.employeeId}` : ''}`;
       const body = parsed.data as Record<string, unknown>;
-      const r = editing ? await patch<{ data: Record<string, unknown> }>(path, body) : await post<{ data: Record<string, unknown> }>(path, body);
+      const create = (p: string) => post<{ data: Record<string, unknown> }>(p, body);
+      const r = editing ? await patch<{ data: Record<string, unknown> }>(path, body) : await create(path).catch((e: ApiError) => {
+        if (e.code !== 'DUPLICATE_LEAD' || !window.confirm(`${e.message}\n\nCreate this lead anyway?`)) throw e;
+        return create(`${path}?allowDuplicate=1`);
+      });
       toast.success(`${def.label} ${editing ? 'updated' : 'created'}`);
       onSaved(r.data);
     } catch (e) {

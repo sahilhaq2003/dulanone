@@ -10,7 +10,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { CalendarClock, CheckCircle2, ChevronDown, ExternalLink, Gauge, Mail, Paperclip, Pencil, Phone, PhoneCall, Plus, Repeat, ShieldCheck, Target, Trash2, User } from 'lucide-react';
-import { RESOURCE_MAP, PROBABILITY_GUIDE } from '@dulan/domain';
+import { RESOURCE_MAP, PROBABILITY_GUIDE, followUpState } from '@dulan/domain';
 import { api, get, post, put, del } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { Badge, Button, Card, Confirm, ErrorState, Field, Input, Modal, PageHeader, Select, Skeleton, TabsBar, TabPanel, Textarea, statusTone } from '@/components/ui';
@@ -20,6 +20,7 @@ import { cn, fmtDate, fmtDateTime, money, toLocalInput, fromLocalInput, today } 
 import { EmailActivities, FileChip } from './research';
 import { RecordDeleteButtons } from '@/modules/resources/ResourcePages';
 import { ConvertDialog } from './sales';
+import { CommBadges, FollowUpActions, FollowUpBadge, fmtFollowUp, OutreachActions, OutreachHistory } from '@/modules/leads/LeadParts';
 
 /* ------------------------------------------------------------------ probability */
 
@@ -57,9 +58,10 @@ export function LeadProfile() {
   const d = q.data?.data;
   if (!d) return <div className="space-y-3"><Skeleton className="h-10 w-80" /><Skeleton className="h-28" /><Skeleton className="h-96" /></div>;
   const l = d.lead, r = d.research;
-  const refresh = () => { q.refetch(); qc.invalidateQueries({ queryKey: ['r', 'leads'] }); };
+  const refresh = () => { q.refetch(); for (const key of [['r', 'leads'], ['pipeline'], ['my-leads'], ['research'], ['role-dashboard']]) qc.invalidateQueries({ queryKey: key }); };
   const prob = l.winProbability ?? 0;
-  const overdue = l.nextFollowUpAt && String(l.nextFollowUpAt).slice(0, 10) < today();
+  const closed = l.stage.isWon || l.stage.isLost;
+  const overdue = !closed && followUpState(l) === 'overdue';
   const intake = (l.intakeData ?? {}) as Record<string, string>;
   return (
     <div className="space-y-4">
@@ -80,7 +82,7 @@ export function LeadProfile() {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryCard icon={<User />} label="Assigned employee" value={l.ownerId ? d.names[l.ownerId] : 'Unassigned'} hint={l.assignedAt ? `since ${fmtDate(l.assignedAt)}` : undefined} />
         <SummaryCard icon={l.commMethod === 'email' ? <Mail /> : <Phone />} label="Communication method" value={l.commMethod === 'email' ? 'Email — Lead Research Team' : l.commMethod === 'outbound' ? 'Phone — Outbound Team' : '—'} />
-        <SummaryCard icon={<CalendarClock />} label="Next follow-up" value={l.nextFollowUpAt ? fmtDate(l.nextFollowUpAt) : 'Not scheduled'} tone={overdue ? 'danger' : undefined} hint={overdue ? 'Overdue' : undefined} action={d.can.edit ? <FollowUpEditor lead={l} onDone={refresh} /> : undefined} />
+        <SummaryCard icon={<CalendarClock />} label="Next follow-up" value={l.nextFollowUpAt ? fmtFollowUp(l.nextFollowUpAt) : 'Not scheduled'} tone={overdue ? 'danger' : undefined} hint={<><FollowUpBadge lead={l} closed={closed} />{!l.nextFollowUpAt && l.followUpClosedAt && <span className="block">{fmtDateTime(l.followUpClosedAt)}{l.followUpClosedById ? ` by ${d.names[l.followUpClosedById] ?? '—'}` : ''}</span>}{d.can.edit && !closed && <FollowUpActions lead={l} onDone={refresh} />}</>} />
         <button type="button" disabled={!d.can.edit} onClick={() => setDlg('probability')} className="rounded-lg border border-border bg-surface p-3 text-left transition-colors enabled:hover:border-primary/40">
           <p className="flex items-center gap-1.5 text-xs text-subtle"><Gauge className="h-4 w-4" />Conversion probability</p>
           <p className={cn('mt-1 text-2xl font-semibold tabular', probTone(prob))}>{l.winProbability == null ? '—' : `${prob}%`}</p>
@@ -89,8 +91,13 @@ export function LeadProfile() {
         </button>
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface p-3">
+        <p className="flex flex-wrap items-center gap-2 text-sm"><span className="text-subtle">Campaign</span><b className="font-medium">{d.campaign?.name ?? 'No campaign'}</b><CommBadges comm={d.comm} /></p>
+        {d.can.edit && <OutreachActions basePath={`/sales/leads/${l.id}`} whatsapp={r?.whatsapp || intake.whatsapp || l.phone} comm={d.comm} onChange={refresh} />}
+      </div>
+
       <TabsBar value={tab} onChange={setTab} tabs={[
-        { value: 'overview', label: 'Customer & research' }, { value: 'emails', label: `Emails (${d.emails.length})` }, { value: 'calls', label: `Calls (${d.calls.length})` },
+        { value: 'overview', label: 'Customer & research' }, { value: 'outreach', label: `Communication (${d.communications.length})` }, { value: 'emails', label: `Emails (${d.emails.length})` }, { value: 'calls', label: `Calls (${d.calls.length})` },
         { value: 'meetings', label: `Meetings & follow-ups (${d.meetings.length})` }, { value: 'requirements', label: 'Requirements & proposals' }, { value: 'probability', label: 'Probability history' },
         { value: 'documents', label: 'Documents' }, { value: 'timeline', label: 'Timeline' },
       ]}>
@@ -122,6 +129,16 @@ export function LeadProfile() {
                 {r.files?.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{r.files.map((f: any) => <FileChip key={f.id} f={f} />)}</div>}
               </Card>
             )}
+          </div>
+        </TabPanel>
+
+        <TabPanel value="outreach">
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card title="Communication history" description="Recorded by employees. It is not proof of delivery."><OutreachHistory rows={d.communications} /></Card>
+            <Card title="Overdue reminder emails">{!d.reminders.length ? <p className="text-sm text-subtle">No reminder emails for this lead.</p> : <ul className="divide-y divide-border">{d.reminders.map((m: any) => (
+              <li key={m.id} className="py-2 text-sm"><div className="flex items-start justify-between gap-2"><span className="min-w-0 truncate">To {m.recipient}</span><Badge tone={m.status === 'sent' ? 'success' : m.status === 'failed' ? 'danger' : 'neutral'}>{m.status}</Badge></div>
+                <p className="text-xs text-subtle">{fmtDateTime(m.sentAt ?? m.createdAt)}{m.followUpAt ? ` · follow-up of ${fmtFollowUp(m.followUpAt)}` : ''}{m.attempts > 1 ? ` · ${m.attempts} attempts` : ''}</p>{m.lastError && m.status !== 'sent' && <p className="break-words text-xs text-danger">{m.lastError}</p>}</li>
+            ))}</ul>}</Card>
           </div>
         </TabPanel>
 
@@ -206,12 +223,12 @@ export function LeadProfile() {
 }
 
 const Empty = ({ text }: { text: string }) => <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-subtle">{text}</div>;
-function SummaryCard({ icon, label, value, hint, tone, action }: { icon: ReactNode; label: string; value: ReactNode; hint?: string; tone?: 'danger'; action?: ReactNode }) {
+function SummaryCard({ icon, label, value, hint, tone, action }: { icon: ReactNode; label: string; value: ReactNode; hint?: ReactNode; tone?: 'danger'; action?: ReactNode }) {
   return (
     <div className={cn('rounded-lg border border-border bg-surface p-3', tone === 'danger' && 'border-l-4 border-l-danger')}>
       <div className="flex items-start justify-between gap-2"><p className="flex items-center gap-1.5 text-xs text-subtle [&>svg]:h-4 [&>svg]:w-4">{icon}{label}</p>{action}</div>
       <p className={cn('mt-1 truncate font-semibold', tone === 'danger' && 'text-danger')}>{value}</p>
-      {hint && <p className="text-xs text-subtle">{hint}</p>}
+      {hint && <div className="text-xs text-subtle">{hint}</div>}
     </div>
   );
 }
@@ -224,20 +241,6 @@ function Expandable({ title, text }: { title: string; text?: string | null }) {
       <p className={cn('mt-1 whitespace-pre-wrap break-words text-sm', !open && long && 'line-clamp-4')}>{text || <span className="text-subtle">—</span>}</p>
       {long && <button type="button" onClick={() => setOpen(!open)} className="mt-1 inline-flex items-center gap-0.5 text-xs text-primary">{open ? 'Show less' : 'Show more'}<ChevronDown className={cn('h-3 w-3', open && 'rotate-180')} /></button>}
     </div>
-  );
-}
-
-function FollowUpEditor({ lead, onDone }: { lead: any; onDone: () => void }) {
-  const [open, setOpen] = useState(false);
-  const [v, setV] = useState(lead.nextFollowUpAt ? String(lead.nextFollowUpAt).slice(0, 10) : today());
-  return (
-    <>
-      <button type="button" className="text-xs text-primary" onClick={() => setOpen(true)}>Change</button>
-      <Modal open={open} onOpenChange={setOpen} title="Next follow-up" footer={<><Button variant="outline" onClick={async () => { await put(`/sales/leads/${lead.id}/details`, { nextFollowUpAt: null }); setOpen(false); onDone(); }}>Clear</Button><Button onClick={async () => { try { await put(`/sales/leads/${lead.id}/details`, { nextFollowUpAt: v }); toast.success('Follow-up scheduled'); setOpen(false); onDone(); } catch (e) { toast.error((e as Error).message); } }}>Save</Button></>}>
-        <Field label="Date"><Input type="date" value={v} onChange={(e) => setV(e.target.value)} /></Field>
-        <p className="mt-2 text-xs text-subtle">You get a reminder on the day and if it becomes overdue.</p>
-      </Modal>
-    </>
   );
 }
 

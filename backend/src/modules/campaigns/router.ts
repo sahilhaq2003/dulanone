@@ -11,16 +11,17 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
-  REFERENCE_PREFIXES, LEAD_CAMPAIGN_STATUSES, CLOSED_LEAD_STATUSES, leadStatusNeedsReason, nextContactAction, campaignAcceptsIntake, contactKeys,
+  REFERENCE_PREFIXES, LEAD_CAMPAIGN_STATUSES, CLOSED_LEAD_STATUSES, leadStatusNeedsReason, nextContactAction, campaignAcceptsIntake,
   trialDay, decisionDeadline, trialSchedule, fallbackFinalCheck, activationBlockers, paymentUsd, MIN_TRIAL_AD_BUDGET_USD, DEFAULT_DELIVERABLES, DELIVERABLE_STATUSES, REEL_OPTIONS,
-  CLOSED_TRIAL_STATUSES, CLOSURE_REASONS, REPORT_METRICS, effectiveTrialStatus, addDays, Deliverable,
+  followUpAnyTimeToday, CLOSED_TRIAL_STATUSES, CLOSURE_REASONS, REPORT_METRICS, effectiveTrialStatus, addDays, Deliverable,
 } from '@dulan/domain';
 import { prisma, route, intParam, notFound, badRequest, conflict, forbidden, unprocessable, dateOnly, ymd, Prisma, AppError } from '../../lib/core.js';
 import { audit, activity, nextNumber, notify, usersWithPermission } from '../../lib/services.js';
 import { currentUser, can, assertCan, staffOnly, scope, AuthUser } from '../../middleware/auth.js';
 import { resourceDef, scopeWhere } from '../resources/router.js';
 import { createProject } from '../projects/service.js';
-import { todayLocal, trialWhere, seesAllTrials, userNames, contactConfig, syncTrialStatus, campaignAccessWhere, canOpenCampaign } from './service.js';
+import { notifyOwnerChange } from '../leads/service.js';
+import { findDuplicates, todayLocal, trialWhere, seesAllTrials, userNames, contactConfig, syncTrialStatus, campaignAccessWhere, canOpenCampaign } from './service.js';
 
 export const campaignsRouter = Router();
 campaignsRouter.use(['/campaigns', '/campaign-leads', '/trials', '/campaign-proposals'], staffOnly);
@@ -206,29 +207,7 @@ const intakeSchema = z.object({
   linkLeadId: z.number().int().positive().nullish(), linkClientId: z.number().int().positive().nullish(), ignoreDuplicates: z.boolean().optional(),
 });
 
-/** Likely duplicates across leads and clients by normalised phone/email and exact business name. */
-export async function findDuplicates(b: { name: string; phone?: string | null; email?: string | null }) {
-  const keys = contactKeys({ email: b.email || null, phone: b.phone });
-  const email = keys.find((k) => k.startsWith('e:'))?.slice(2);
-  const phone9 = keys.find((k) => k.startsWith('p:'))?.slice(2);
-  const leadIds = new Set<number>();
-  const clientIds = new Set<number>();
-  if (phone9) {
-    for (const r of await prisma.$queryRaw<{ id: number }[]>`SELECT id FROM leads WHERE phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', ''), 9) = ${phone9} LIMIT 20`) leadIds.add(Number(r.id));
-    for (const r of await prisma.$queryRaw<{ id: number }[]>`SELECT id FROM clients WHERE phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', ''), 9) = ${phone9} LIMIT 20`) clientIds.add(Number(r.id));
-  }
-  const or: Prisma.LeadWhereInput[] = [{ name: b.name }];
-  if (email) or.push({ email });
-  for (const l of await prisma.lead.findMany({ where: { OR: or }, select: { id: true }, take: 20 })) leadIds.add(l.id);
-  const cor: Prisma.ClientWhereInput[] = [{ name: b.name }];
-  if (email) cor.push({ email });
-  for (const cl of await prisma.client.findMany({ where: { OR: cor }, select: { id: true }, take: 20 })) clientIds.add(cl.id);
-  const [leads, clients] = await Promise.all([
-    prisma.lead.findMany({ where: { id: { in: [...leadIds] } }, select: { id: true, referenceNo: true, name: true, phone: true, email: true, campaignId: true, ownerId: true, owner: { select: { name: true } }, campaign: { select: { name: true } } } }),
-    prisma.client.findMany({ where: { id: { in: [...clientIds] } }, select: { id: true, referenceNo: true, name: true, phone: true, email: true, status: true } }),
-  ]);
-  return { leads, clients };
-}
+export { findDuplicates };
 
 campaignsRouter.post('/campaigns/:id/leads/check', route(async (req, res) => {
   const u = currentUser(req);
@@ -289,7 +268,7 @@ campaignsRouter.post('/campaigns/:id/leads', route(async (req, res) => {
         jobTitle: b.jobTitle || null, businessType: b.businessType || null, marketingGoal: b.marketingGoal || null, budget: b.budget || null, industryId: b.industryId ?? null,
         source: b.source ?? (b.metaLeadId ? 'Facebook' : b.salesTrack === 'outbound' ? 'Cold call' : 'Other'), salesTrack: b.salesTrack, metaLeadId: b.metaLeadId || null,
         screeningNotes: b.screeningNotes || null, intakeData: (b.intakeData ?? undefined) as Prisma.InputJsonValue | undefined, ownerId, stageId: stage.id, campaignId: c.id, campaignStatus: 'New',
-        clientId: b.linkClientId ?? null, nextFollowUpAt: new Date(),
+        clientId: b.linkClientId ?? null, nextFollowUpAt: followUpAnyTimeToday(),
       },
     });
     await activity(tx, 'lead', lead.id, u.id, `Admitted to campaign “${c.name}” (${b.salesTrack})${b.screeningNotes ? ` — screening: ${b.screeningNotes}` : ''}`, 'campaign');
@@ -348,11 +327,13 @@ campaignsRouter.post('/campaign-leads/:id/contact', route(async (req, res) => {
   data.campaignStatus = status;
   const after = { ...lead, ...data } as Parameters<typeof nextContactAction>[0];
   const next = nextContactAction({ ...after, campaignStatus: status }, new Date(), contactConfig(lead.campaign.settings));
-  if (data.nextFollowUpAt === undefined) data.nextFollowUpAt = next.dueAt;
+  // A note never changes the follow-up. A next step that is already possible but not late is due any time today.
+  if (data.nextFollowUpAt === undefined && b.event !== 'note') data.nextFollowUpAt = next.dueAt && next.dueAt <= new Date() && !next.overdue ? followUpAnyTimeToday() : next.dueAt;
   const updated = await prisma.$transaction(async (tx) => {
     if (status !== lead.campaignStatus) { const sid = await stageFor(tx, status); if (sid) data.stage = { connect: { id: sid } }; if (status === 'Not interested') { data.lostReason = b.notes; data.lostAt = dateOnly(todayLocal()); } }
     const r = await tx.lead.update({ where: { id: lead.id }, data });
     await activity(tx, 'lead', lead.id, u.id, `${text}${b.notes ? `: ${b.notes}` : ''}`, b.event === 'call' ? 'call' : b.channel === 'email' ? 'email' : b.event === 'note' ? 'note' : 'whatsapp', { event: b.event, outcome: b.outcome });
+    if (['intro_sent', 'info_pack_sent'].includes(b.event) && b.channel !== 'email') await tx.leadCommunication.create({ data: { leadId: lead.id, researchId: null, campaignId: lead.campaignId, userId: u.id, method: 'whatsapp', status: 'confirmed', sentAt: at, notes: text } });
     if (b.event === 'call') await tx.salesCall.create({ data: { leadId: lead.id, userId: u.id, callAt: at, outcome: CALL_OUTCOME[b.outcome!], notes: b.notes ?? null } });
     if (b.event === 'call_booked' || (b.event === 'call' && b.outcome === 'Reschedule')) {
       const startAt = new Date(b.callAt!);
@@ -412,7 +393,7 @@ async function assignableOwner(c: { id: number; locked: boolean; ownerId: number
  * owner check makes concurrent changes fail instead of overwriting them.
  */
 async function transferLeadOwnership(tx: Prisma.TransactionClient, lead: { id: number; ownerId: number | null }, owner: { id: number; name: string }, by: AuthUser, reason: string | null, ip: string | undefined, bulk?: { count: number }) {
-  const moved = await tx.lead.updateMany({ where: { id: lead.id, ownerId: lead.ownerId }, data: { ownerId: owner.id } });
+  const moved = await tx.lead.updateMany({ where: { id: lead.id, ownerId: lead.ownerId }, data: { ownerId: owner.id, assignedAt: new Date() } });
   if (moved.count !== 1) throw new AppError(409, 'OWNER_CHANGED', 'A selected lead changed owner while you were reassigning. Refresh and try again.', { leadIds: [lead.id] });
   const trials = lead.ownerId == null ? { count: 0 } : await tx.trialEnrollment.updateMany({ where: { leadId: lead.id, salesOwnerId: lead.ownerId }, data: { salesOwnerId: owner.id } });
   const calls = lead.ownerId == null ? { count: 0 } : await tx.meeting.updateMany({ where: { leadId: lead.id, organizerId: lead.ownerId, startAt: { gte: new Date() } }, data: { organizerId: owner.id } });
@@ -429,7 +410,7 @@ campaignsRouter.post('/campaign-leads/:id/assign', route(async (req, res) => {
   const owner = await assignableOwner(lead.campaign, b.ownerId);
   if (owner.id === lead.ownerId) throw badRequest(`${owner.name} already owns this lead.`);
   await prisma.$transaction((tx) => transferLeadOwnership(tx, lead, owner, u, b.reason, req.ip));
-  await notify({ userIds: [owner.id].filter((x) => x !== u.id), type: 'lead.assigned', title: `Lead assigned to you: ${lead.name}`, body: b.reason, entityType: 'lead', entityId: lead.id, link: `/campaigns/${lead.campaignId}?tab=leads&lead=${lead.id}` });
+  await notifyOwnerChange(lead, lead.ownerId, owner.id, u, b.reason);
   res.json({ ok: true });
 }));
 
@@ -467,7 +448,7 @@ campaignsRouter.post('/campaigns/:id/leads/reassign', route(async (req, res) => 
     // One summary notification per person instead of one per lead.
     const link = `/campaigns/${c.id}?tab=leads`;
     const names = (ls: typeof toMove) => `${ls.slice(0, 3).map((l) => l.name).join(', ')}${ls.length > 3 ? ` and ${ls.length - 3} more` : ''}`;
-    if (owner.id !== u.id) await notify({ userIds: [owner.id], type: 'lead.assigned', title: toMove.length === 1 ? `Lead assigned to you: ${toMove[0].name}` : `${toMove.length} leads assigned to you in ${c.name}`, body: `${names(toMove)}. Reassigned by ${u.name}${reason ? `: ${reason}` : '.'}`, entityType: 'lead', entityId: toMove.length === 1 ? toMove[0].id : undefined, link: toMove.length === 1 ? `${link}&lead=${toMove[0].id}` : link });
+    if (owner.id !== u.id) await notify({ userIds: [owner.id], type: toMove.some((l) => l.ownerId) ? 'lead.reassigned' : 'lead.assigned', title: toMove.length === 1 ? `Lead assigned to you: ${toMove[0].name}` : `${toMove.length} leads assigned to you in ${c.name}`, body: `${names(toMove)}. Reassigned by ${u.name}${reason ? `: ${reason}` : '.'}`, entityType: 'lead', entityId: toMove.length === 1 ? toMove[0].id : undefined, link: toMove.length === 1 ? `${link}&lead=${toMove[0].id}` : link });
     const byPrev = new Map<number, typeof toMove>();
     for (const l of toMove) if (l.ownerId && l.ownerId !== u.id) byPrev.set(l.ownerId, [...(byPrev.get(l.ownerId) ?? []), l]);
     for (const [prev, ls] of byPrev) await notify({ userIds: [prev], type: 'lead.reassigned', title: `${ls.length === 1 ? `${ls[0].name} was` : `${ls.length} of your leads were`} reassigned to ${owner.name}`, body: `${names(ls)} in ${c.name}. By ${u.name}${reason ? `: ${reason}` : '.'}`, link });

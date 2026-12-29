@@ -276,12 +276,13 @@ export function InvoiceDetail() {
   const [key, setKey] = useState(newRequestKey);
   const [link, setLink] = useState('');
   const [review, setReview] = useState<any>(null);
+  const qc = useQueryClient();
   if (q.isError) return <ErrorState error={q.error} />;
   if (!q.data) return <Skeleton className="h-96" />;
   const inv = q.data.data;
   return (
     <div className="max-w-5xl space-y-4">
-      <PageHeader title={`Invoice ${inv.number}`} description={<>{inv.client.name} · issued {fmtDate(inv.issueDate)} · due {fmtDate(inv.dueDate)} · <Badge tone={statusTone(inv.status)}>{inv.status}</Badge></>} breadcrumbs={<Link to="/finance/invoices" className="text-xs text-subtle hover:underline">Invoices</Link>}
+      <PageHeader title={`Invoice ${inv.number}`} description={<>{inv.client.name} · issued {fmtDate(inv.issueDate)} · due {fmtDate(inv.dueDate)} · <Badge tone={statusTone(inv.status)}>{inv.status}</Badge> <Badge tone={/pending/.test(inv.paymentStage) ? 'warning' : /rejected/.test(inv.paymentStage) ? 'danger' : 'neutral'}>{inv.paymentStage}</Badge></>} breadcrumbs={<Link to="/finance/invoices" className="text-xs text-subtle hover:underline">Invoices</Link>}
         actions={<>
           {(inv.status === 'DRAFT' || inv.status === 'PRO_FORMA') && <RecordDeleteButtons resource="invoices" record={inv} after="/finance/invoices" />}
           {can('finance.invoices.manage') && (inv.status === 'DRAFT' || inv.status === 'PRO_FORMA') && <Button variant="outline" onClick={() => nav(`/finance/invoices/${inv.id}/edit`)}><Pencil className="h-4 w-4" />Edit</Button>}
@@ -298,14 +299,12 @@ export function InvoiceDetail() {
       <InvoiceBillTo inv={inv} canEdit={can('finance.invoices.manage') && inv.status !== 'VOID'} onSaved={() => q.refetch()} />
       <DataTable rows={inv.items} columns={[{ key: 'description', header: 'Description' }, { key: 'account', header: 'Account', cell: (i) => i.kind === 'ad_funds' ? <Badge tone="info">Client ad funds</Badge> : (i.accountCode ?? '') }, { key: 'quantity', header: 'Qty', align: 'right', cell: (i) => Number(i.quantity) }, { key: 'unitPrice', header: 'Unit price', align: 'right', cell: (i) => money(i.unitPrice) }, { key: 'discount', header: 'Discount', align: 'right', cell: (i) => money(i.discount) }, { key: 'lineTotal', header: 'Total', align: 'right', cell: (i) => money(i.lineTotal) }]} />
       <Card title="Receipts"><DataTable rows={inv.receipts} columns={[{ key: 'receivedDate', header: 'Date', cell: (x) => fmtDate(x.receivedDate) }, { key: 'amount', header: 'Amount', align: 'right', cell: (x) => money(x.amount) }, { key: 'reference', header: 'Reference', cell: (x) => x.reference ?? '' }, { key: 'void', header: '', cell: (x) => x.voidJournalId ? <Badge tone="danger">{x.refunded ? 'Refunded' : 'Voided'}</Badge> : can('finance.receipts.manage') && <VoidReceipt id={x.id} onDone={() => q.refetch()} /> }]} empty={<EmptyState title="No payments recorded" />} /></Card>
-      {inv.submissions.length > 0 && <Card title="Client payment confirmations"><DataTable rows={inv.submissions} columns={[{ key: 'createdAt', header: 'Received', cell: (s) => fmtDate(s.createdAt) }, { key: 'payer', header: 'Payer' }, { key: 'amount', header: 'Amount', align: 'right', cell: (s) => money(s.amount) }, { key: 'reference', header: 'Reference' }, { key: 'status', header: 'Status', cell: (s) => <Badge tone={statusTone(s.status)}>{s.status}</Badge> }, { key: 'a', header: '', cell: (s) => s.status === 'Pending' && can('finance.receipts.manage') && <Button size="sm" onClick={() => setReview({ ...s, bankAccount: '', key: newRequestKey(), note: '' })}>Review</Button> }]} /></Card>}
+      {inv.submissions.length > 0 && <Card title="Client payment confirmations"><DataTable rows={inv.submissions} columns={[{ key: 'createdAt', header: 'Received', cell: (s) => fmtDate(s.createdAt) }, { key: 'payer', header: 'Payer' }, { key: 'amount', header: 'Amount', align: 'right', cell: (s) => money(s.amount) }, { key: 'reference', header: 'Reference' }, { key: 'verifiedAmount', header: 'Verified', align: 'right', cell: (s) => (s.verifiedAmount ? money(s.verifiedAmount) : '—') }, { key: 'status', header: 'Status', cell: (s) => <span><Badge tone={statusTone(s.status)}>{s.status}</Badge>{s.reviewedAt && <span className="block text-xs text-subtle">{fmtDate(s.reviewedAt)}{s.reviewedBy ? ` by ${s.reviewedBy}` : ''}{s.reviewNote ? ` · ${s.reviewNote}` : ''}</span>}</span> }, { key: 'a', header: '', cell: (s) => s.status === 'Pending' && can('finance.receipts.manage') && <Button size="sm" onClick={() => setReview(s)}>Review</Button> }]} /></Card>}
       <Card title="Attachments"><FilesPanel entityType="invoice" entityId={inv.id} /></Card>
       <Modal open={pay} onOpenChange={setPay} title="Record payment" footer={<Button onClick={async () => { try { await post(`/finance/invoices/${inv.id}/receipts`, { ...r, requestKey: key }); toast.success('Payment recorded'); setKey(newRequestKey()); setPay(false); q.refetch(); } catch (e) { toast.error((e as Error).message); } }}>Save</Button>}>
         <div className="grid gap-3 sm:grid-cols-2"><Field label="Amount" help={`Balance ${money(inv.balance)}`}><Input inputMode="decimal" value={r.amount} onChange={(e) => setR({ ...r, amount: e.target.value })} /></Field><Field label="Date"><Input type="date" value={r.date} onChange={(e) => setR({ ...r, date: e.target.value })} /></Field><Field label="Received into"><AccountSelect bank value={r.bankAccount} onChange={(v) => setR({ ...r, bankAccount: v })} /></Field><Field label="Method"><Select value={r.method} onChange={(e) => setR({ ...r, method: e.target.value })}>{['Bank transfer', 'Cash', 'Cheque', 'Card', 'Online', 'Other'].map((m) => <option key={m}>{m}</option>)}</Select></Field><div className="sm:col-span-2"><Field label="Bank reference" help="Used to prevent recording the same payment twice."><Input value={r.reference} onChange={(e) => setR({ ...r, reference: e.target.value })} /></Field></div></div>
       </Modal>
-      <Modal open={!!review} onOpenChange={(o) => !o && setReview(null)} title="Review client payment" footer={<><Button variant="outline" onClick={async () => { await post(`/finance/payment-submissions/${review.id}/review`, { decision: 'reject', note: review.note }); setReview(null); q.refetch(); }}>Reject</Button><Button disabled={!review?.bankAccount} onClick={async () => { try { await post(`/finance/payment-submissions/${review.id}/review`, { decision: 'accept', bankAccount: review.bankAccount, requestKey: review.key, note: review.note }); toast.success('Receipt recorded'); setReview(null); q.refetch(); } catch (e) { toast.error((e as Error).message); } }}>Accept & record receipt</Button></>}>
-        {review && <div className="space-y-3 text-sm"><p>{review.payer} paid {money(review.amount)} on {fmtDate(review.paymentDate)} (ref {review.reference}). Check the slip in Attachments and your bank statement.</p><Field label="Received into"><AccountSelect bank value={review.bankAccount} onChange={(v) => setReview({ ...review, bankAccount: v })} /></Field><Field label="Note"><Input value={review.note} onChange={(e) => setReview({ ...review, note: e.target.value })} /></Field></div>}
-      </Modal>
+      {review && <SlipReview slip={review} onClose={() => setReview(null)} onDone={() => { setReview(null); void q.refetch(); void qc.invalidateQueries({ queryKey: ['payment-slips'] }); }} />}
       <Confirm open={voidOpen} onOpenChange={setVoidOpen} danger requireReason title="Void this invoice?" body="A reversing journal is posted. Receipts must be voided first. If you paid the client back, use Refund & void instead." confirmLabel="Void invoice" onConfirm={async (reason) => { await post(`/finance/invoices/${inv.id}/void`, { reason }); toast.success('Invoice voided'); q.refetch(); }} />
     </div>
   );
@@ -371,8 +370,46 @@ function VoidReceipt({ id, onDone }: { id: number; onDone: () => void }) {
   return <><Button size="sm" variant="ghost" onClick={() => setOpen(true)}>Void</Button><Confirm open={open} onOpenChange={setOpen} danger requireReason title="Void receipt?" body="A reversing journal is posted and the invoice balance is restored." onConfirm={async (reason) => { await post(`/finance/receipts/${id}/void`, { reason }); onDone(); }} /></>;
 }
 
+const PAYMENT_METHODS = ['Bank transfer', 'Cash', 'Cheque', 'Card', 'Online', 'Other'];
+/** Finance verifies a client's slip. Only "Verify" posts money, and only the amount that arrived. */
+function SlipReview({ slip, onClose, onDone }: { slip: any; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ amount: String(slip.amount), date: String(slip.paymentDate).slice(0, 10), bankAccount: '', method: 'Bank transfer', note: '' });
+  const [requestKey] = useState(newRequestKey);
+  const [busy, setBusy] = useState<'' | 'accept' | 'reject'>('');
+  const differs = Number(f.amount) !== Number(slip.amount), noted = f.note.trim().length >= 3;
+  async function decide(decision: 'accept' | 'reject') {
+    setBusy(decision);
+    try {
+      await post(`/finance/payment-submissions/${slip.id}/review`, decision === 'reject' ? { decision, note: f.note.trim() } : { decision, ...f, note: f.note.trim() || undefined, requestKey });
+      toast.success(decision === 'accept' ? 'Payment verified and receipt recorded' : 'Payment slip rejected'); onDone();
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(''); }
+  }
+  return (
+    <Modal open onOpenChange={(o) => !o && onClose()} title="Verify client payment" description="Nothing is added to the bank until you verify."
+      footer={<><Button variant="outline" className="text-danger" loading={busy === 'reject'} disabled={!!busy || !noted} onClick={() => decide('reject')}>Reject slip</Button><Button loading={busy === 'accept'} disabled={!!busy || !f.bankAccount || !(Number(f.amount) > 0) || (differs && !noted)} onClick={() => decide('accept')}>Verify & record receipt</Button></>}>
+      <div className="space-y-3 text-sm">
+        <p>{slip.payer} reports {money(slip.amount)} paid on {fmtDate(slip.paymentDate)} (ref {slip.reference}). Check the slip in the invoice attachments and your bank statement.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Verified amount" htmlFor="slip-amount" help="The amount that actually arrived."><Input id="slip-amount" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
+          <Field label="Payment date" htmlFor="slip-date"><Input id="slip-date" type="date" value={f.date} max={today()} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field>
+          <Field label="Received into"><AccountSelect bank value={f.bankAccount} onChange={(v) => setF({ ...f, bankAccount: v })} /></Field>
+          <Field label="Method" htmlFor="slip-method"><Select id="slip-method" value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}>{PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}</Select></Field>
+        </div>
+        <Field label="Note" htmlFor="slip-note" help={differs ? 'Required: explain why the amount differs from the slip.' : 'Required when you reject the slip.'}><Input id="slip-note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
+      </div>
+    </Modal>
+  );
+}
+function PendingSlips() {
+  const { can } = useAuth();
+  const q = useQuery({ queryKey: ['payment-slips'], queryFn: () => get<{ data: any[] }>('/finance/payment-submissions', { status: 'Pending' }), enabled: can('finance.view') });
+  if (q.isError) return <ErrorState error={q.error} retry={() => q.refetch()} />;
+  if (!q.data) return null;
+  return <Card title={`Client slips waiting for verification (${q.data.data.length})`} description="Open the invoice to check the slip and verify or reject it." className="mb-6">{!q.data.data.length ? <p className="text-sm text-subtle">Nothing to verify.</p> : <ul className="divide-y divide-border">{q.data.data.map((s) => <li key={s.id}><Link to={`/finance/invoices/${s.invoice.id}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm hover:bg-muted/30"><span><b className="font-medium">{s.invoice.number}</b> · {s.invoice.client.name}<span className="block text-xs text-subtle">{s.payer} · ref {s.reference} · sent {fmtDate(s.createdAt)}</span></span><span className="tabular">{money(s.amount)}</span></Link></li>)}</ul>}</Card>;
+}
+
 export function PaymentsPage() {
-  return <div><PageHeader title="Payments" description="Payment advices for team fees and contractor payments. Client receipts are recorded on each invoice." /><ResourceListPage resourceKey="team-payments" embedded /><div className="mt-6"><h2 className="mb-2 font-semibold">Billing schedules</h2><ResourceListPage resourceKey="billing-schedules" embedded /></div></div>;
+  return <div><PageHeader title="Payments" description="Client slips to verify, and payment advices for team fees and contractor payments." /><PendingSlips /><ResourceListPage resourceKey="team-payments" embedded /><div className="mt-6"><h2 className="mb-2 font-semibold">Billing schedules</h2><ResourceListPage resourceKey="billing-schedules" embedded /></div></div>;
 }
 
 export function ExpensesPage() {

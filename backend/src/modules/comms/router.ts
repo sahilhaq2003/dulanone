@@ -2,32 +2,71 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
+import { NOTIFICATION_CATEGORIES, NOTIFICATION_PRIORITIES, notificationCategory } from '@dulan/domain';
 import { env } from '../../config/env.js';
-import { prisma, route, intParam, notFound, forbidden, badRequest } from '../../lib/core.js';
-import { emitToUser, notify } from '../../lib/services.js';
+import { prisma, Prisma, route, intParam, notFound, forbidden, badRequest } from '../../lib/core.js';
+import { audit, emitToUser, notify } from '../../lib/services.js';
 import { requestKey as newKey } from '../../lib/security.js';
-import { currentUser, can, staffOnly } from '../../middleware/auth.js';
+import { currentUser, can, assertCan, staffOnly } from '../../middleware/auth.js';
 import { saveFile } from '../files/router.js';
 
 export const commsRouter = Router();
 
 // ------------------------------------------------------------------ notifications
+/** Everything here is limited to the signed-in user's own notifications. */
+const typeWhere = (types: string[]): Prisma.NotificationWhereInput[] => types.map((t) => ({ type: t.endsWith('.*') ? { startsWith: t.slice(0, -1) } : t }));
+function categoryWhere(key: string): Prisma.NotificationWhereInput {
+  const c = NOTIFICATION_CATEGORIES.find((x) => x.key === key);
+  if (!c) throw badRequest('Unknown notification category.');
+  return c.types.length ? { OR: typeWhere(c.types) } : { NOT: { OR: typeWhere(NOTIFICATION_CATEGORIES.flatMap((x) => x.types)) } };
+}
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 commsRouter.get('/notifications', route(async (req, res) => {
   const u = currentUser(req);
-  const unreadOnly = req.query.unread === 'true';
-  const [rows, unread] = await Promise.all([
-    prisma.notification.findMany({ where: { userId: u.id, ...(unreadOnly ? { readAt: null } : {}) }, orderBy: { createdAt: 'desc' }, take: Math.min(200, Number(req.query.limit ?? 50)) }),
-    prisma.notification.count({ where: { userId: u.id, readAt: null } }),
+  const q = z.object({
+    unread: z.enum(['true', 'false']).optional(), state: z.enum(['unread', 'read']).optional(), category: z.string().max(40).optional(), priority: z.enum(NOTIFICATION_PRIORITIES).optional(),
+    from: day.optional(), to: day.optional(), page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().int().min(1).max(200).default(50),
+  }).parse(Object.fromEntries(Object.entries(req.query).filter(([, v]) => v !== '')));
+  const and: Prisma.NotificationWhereInput[] = [{ userId: u.id }];
+  if (q.unread === 'true' || q.state === 'unread') and.push({ readAt: null });
+  if (q.state === 'read') and.push({ readAt: { not: null } });
+  if (q.category) and.push(categoryWhere(q.category));
+  if (q.priority) and.push({ priority: q.priority });
+  if (q.from) and.push({ createdAt: { gte: new Date(`${q.from}T00:00:00+05:30`) } });
+  if (q.to) and.push({ createdAt: { lt: new Date(new Date(`${q.to}T00:00:00+05:30`).getTime() + 86_400_000) } });
+  const where = { AND: and };
+  const [rows, total, byType] = await Promise.all([
+    prisma.notification.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (q.page - 1) * q.limit, take: q.limit }),
+    prisma.notification.count({ where }),
+    prisma.notification.groupBy({ by: ['type'], where: { userId: u.id, readAt: null }, _count: { _all: true } }),
   ]);
-  res.json({ data: rows, unread });
+  const unreadBy: Record<string, number> = {};
+  for (const t of byType) { const k = notificationCategory(t.type); unreadBy[k] = (unreadBy[k] ?? 0) + t._count._all; }
+  res.json({ data: rows.map((n) => ({ ...n, category: notificationCategory(n.type) })), unread: byType.reduce((a, t) => a + t._count._all, 0), unreadBy, total, page: q.page, pages: Math.max(1, Math.ceil(total / q.limit)) });
+}));
+
+/** A management announcement to all active staff, or to the chosen roles. */
+commsRouter.post('/notifications/announcements', staffOnly, route(async (req, res) => {
+  const u = currentUser(req);
+  assertCan(u, 'notifications.announce');
+  const b = z.object({ title: z.string().trim().min(3).max(190), body: z.string().trim().min(3).max(4000), priority: z.enum(NOTIFICATION_PRIORITIES).default('normal'), roleIds: z.array(z.number().int().positive()).max(50).default([]), requestKey: z.string().min(16).max(64) }).parse(req.body);
+  const people = await prisma.user.findMany({ where: { active: true, kind: 'STAFF', ...(b.roleIds.length ? { roleId: { in: b.roleIds } } : {}) }, select: { id: true } });
+  if (!people.length) throw badRequest('Nobody matches the chosen roles.');
+  await notify({ userIds: people.map((p) => p.id), type: 'announcement.management', title: b.title, body: b.body, priority: b.priority, dedupeKey: `announce-${u.id}-${b.requestKey}` });
+  await audit(prisma, u.id, 'notifications.announced', 'notification', null, { title: b.title, priority: b.priority, roleIds: b.roleIds, recipients: people.length }, req.ip);
+  res.status(201).json({ data: { recipients: people.length } });
+}));
+commsRouter.get('/notifications/announcement-roles', staffOnly, route(async (req, res) => {
+  assertCan(currentUser(req), 'notifications.announce');
+  res.json({ data: await prisma.role.findMany({ where: { users: { some: { active: true, kind: 'STAFF' } } }, select: { id: true, name: true }, orderBy: { name: 'asc' } }) });
 }));
 commsRouter.post('/notifications/read', route(async (req, res) => {
   const u = currentUser(req);
-  const { ids, all } = z.object({ ids: z.array(z.number().int()).max(500).optional(), all: z.boolean().optional() }).parse(req.body);
-  await prisma.notification.updateMany({ where: { userId: u.id, readAt: null, ...(all ? {} : { id: { in: ids ?? [] } }) }, data: { readAt: new Date() } });
+  const { ids, all, category } = z.object({ ids: z.array(z.number().int()).max(500).optional(), all: z.boolean().optional(), category: z.string().max(40).optional() }).parse(req.body);
+  await prisma.notification.updateMany({ where: { userId: u.id, readAt: null, ...(all ? (category ? { AND: [categoryWhere(category)] } : {}) : { id: { in: ids ?? [] } }) }, data: { readAt: new Date() } });
   res.json({ ok: true });
 }));
-const NOTIFICATION_TYPES = ['task.assigned', 'task.review', 'task.comment', 'mention', 'deadline.upcoming', 'task.overdue', 'approval.pending', 'approval.decided', 'client.feedback', 'project.delay', 'budget.warning', 'publish.failed', 'publish.succeeded', 'invoice.due', 'invoice.created', 'payment.outstanding', 'meeting.upcoming', 'service.renewal', 'timesheet.unsubmitted', 'payroll.posted', 'sales.won'];
+const NOTIFICATION_TYPES = ['task.assigned', 'task.review', 'task.comment', 'mention', 'deadline.upcoming', 'task.overdue', 'approval.pending', 'approval.decided', 'client.feedback', 'project.delay', 'budget.warning', 'publish.failed', 'publish.succeeded', 'invoice.due', 'invoice.created', 'payment.outstanding', 'meeting.upcoming', 'service.renewal', 'timesheet.unsubmitted', 'payroll.posted', 'sales.won', 'lead.assigned', 'lead.reassigned', 'lead.followup_new', 'lead.followup_due', 'payment.submitted', 'payment.verified', 'payment.rejected', 'announcement.management'];
 commsRouter.get('/notifications/preferences', route(async (req, res) => {
   const u = currentUser(req);
   const prefs = await prisma.notificationPreference.findMany({ where: { userId: u.id } });

@@ -9,6 +9,7 @@ import { outstanding, weightedPipeline, addDays, localDate } from '@dulan/domain
 import { prisma, route, dec, toDec, dateOnly, ymd } from '../../lib/core.js';
 import { currentUser, can, assertCan } from '../../middleware/auth.js';
 import { resourceDef, scopeWhere } from '../resources/router.js';
+import { isOverdue } from '../leads/service.js';
 
 export const roleDashboardRouter = Router();
 const TZ = 'Asia/Colombo';
@@ -107,8 +108,8 @@ roleDashboardRouter.get('/dashboard/role/sales', route(async (req, res) => {
       weightedValue: toDec(weightedPipeline(open.map((l) => ({ value: dec(l.budget), probability: l.winProbability ?? stageById.get(l.stageId)?.probability ?? 0 })))),
       callsThisMonth: calls, wonThisMonth: { count: wonDeals.length, value: toDec(wonValue) },
       target: revenueTarget ? { target: toDec(dec(revenueTarget.target)), achieved: toDec(wonValue), pct: dec(revenueTarget.target) ? Math.round((wonValue / dec(revenueTarget.target)) * 100) : null } : null,
-      overdueFollowUps: followUps.filter((l) => fu(l)! < p.todayStr).length, todayFollowUps: followUps.filter((l) => fu(l) === p.todayStr).length,
-      followUps: followUps.slice(0, 10).map((l) => ({ ...l, followUpDate: fu(l), stage: stageById.get(l.stageId)?.name })),
+      overdueFollowUps: followUps.filter((l) => isOverdue(l)).length, todayFollowUps: followUps.filter((l) => !isOverdue(l)).length,
+      followUps: followUps.slice(0, 10).map((l) => ({ ...l, followUpDate: fu(l), overdue: isOverdue(l), stage: stageById.get(l.stageId)?.name })),
       funnel: stages.filter((s) => !s.isLost).map((s) => { const ls = leads.filter((l) => l.stageId === s.id); return { stage: s.name, count: ls.length, value: round1(ls.reduce((a, l) => a + dec(l.budget), 0)) }; }),
       quotations, scope: team ? 'team' : 'own',
     },

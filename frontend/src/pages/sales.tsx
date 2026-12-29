@@ -7,31 +7,27 @@ import {
   pointerWithin, rectIntersection, CollisionDetection, Announcements,
 } from '@dnd-kit/core';
 import {
-  AlertTriangle, ArrowRight, CalendarClock, ChevronsLeftRight, ChevronsRightLeft, ExternalLink, GripVertical, LayoutGrid, List, Mail, MoreHorizontal, Percent, Phone, Plus,
-  Search, Target, TrendingUp, Trophy, Upload, X, XCircle,
+  AlertTriangle, ArrowRight, CalendarClock, ChevronsLeftRight, ChevronsRightLeft, ExternalLink, GripVertical, LayoutGrid, List, Mail, Megaphone, MessageSquareText, MoreHorizontal, Percent, Phone, Plus,
+  Search, Target, TrendingUp, Trophy, Upload, UserX, X, XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { RESOURCE_MAP } from '@dulan/domain';
+import { RESOURCE_MAP, COMMUNICATION_LABELS, COMMUNICATION_METHODS, FOLLOW_UP_LABELS, FOLLOW_UP_STATES, followUpState, matchesCommunication } from '@dulan/domain';
 import { get, post, Paged } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { Badge, Button, Card, DropdownMenu, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, Select, Skeleton, TabsBar, TabPanel, Textarea, DataTable, statusTone } from '@/components/ui';
+import { usePersistentState } from '@/lib/usePersistentState';
+import { CommBadges, FollowUpBadge, recordOutreach } from '@/modules/leads/LeadParts';
+import { Badge, Button, Card, DropdownMenu, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SearchableSelect, Select, SelectOption, Skeleton, TabsBar, TabPanel, Textarea, DataTable, statusTone } from '@/components/ui';
 import { ResourceForm, RefSelect } from '@/modules/resources/ResourceForm';
 import { RecordDeleteButtons } from '@/modules/resources/ResourcePages';
 import { FilesPanel } from '@/modules/shared/FilesPanel';
 import { ClientServicesPanel } from './clientServices';
-import { cn, money, fmtDate, fmtDateTime, today, titleCase } from '@/lib/utils';
+import { cn, money, fmtDate, fmtDateTime, localDay, today, titleCase } from '@/lib/utils';
 
 /* ------------------------------------------------------------------ pipeline board */
 
 const LOST_REASONS = ['Budget too low', 'Chose a competitor', 'No response', 'Bad timing', 'Not a good fit', 'Requirements changed'];
 const initials = (name?: string) => (name ?? '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('') || '?';
 const compactMoney = (v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v)));
-type FollowUp = 'overdue' | 'today' | 'upcoming' | null;
-function followUpState(at?: string | null): FollowUp {
-  if (!at) return null;
-  const d = String(at).slice(0, 10), t = today();
-  return d < t ? 'overdue' : d === t ? 'today' : 'upcoming';
-}
 const stageAccent = (s: any) => (s.isWon ? 'border-t-success' : s.isLost ? 'border-t-danger' : 'border-t-primary');
 
 /** Which lead is being dragged and from which stage, so every column can react. */
@@ -43,21 +39,13 @@ const pipelineCollision: CollisionDetection = (args) => {
   return hits.length ? hits : rectIntersection(args);
 };
 
-function FollowUpChip({ at }: { at?: string | null }) {
-  const st = followUpState(at);
-  if (!st) return <span className="text-subtle">No follow-up</span>;
-  return (
-    <span className={cn('inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium', st === 'overdue' ? 'bg-danger/10 text-danger' : st === 'today' ? 'bg-warning/10 text-warning' : 'text-subtle')}>
-      <CalendarClock className="h-3 w-3" aria-hidden />{st === 'overdue' ? 'Overdue · ' : st === 'today' ? 'Today' : ''}{st !== 'today' && fmtDate(at)}
-    </span>
-  );
-}
-
 function LeadCardBody({ lead, stage, stages, onMove, dragging }: { lead: any; stage?: any; stages: any[]; onMove?: (lead: any, stageId: number) => void; dragging?: boolean }) {
   const nav = useNavigate();
+  const qc = useQueryClient();
+  const closed = !!stage?.isWon || !!stage?.isLost;
   const prob = lead.winProbability ?? stage?.probability ?? 0;
   return (
-    <div className={cn('group relative rounded-lg border border-border bg-surface p-3 pl-4 text-sm shadow-sm transition-[box-shadow,border-color] duration-150 hover:border-primary/40 hover:shadow-md', followUpState(lead.nextFollowUpAt) === 'overdue' && 'border-l-4 border-l-danger', dragging && 'rotate-[1.5deg] scale-[1.02] cursor-grabbing border-primary/60 shadow-2xl ring-2 ring-primary/70')}>
+    <div className={cn('group relative rounded-lg border border-border bg-surface p-3 pl-4 text-sm shadow-sm transition-[box-shadow,border-color] duration-150 hover:border-primary/40 hover:shadow-md', !closed && followUpState(lead) === 'overdue' && 'border-l-4 border-l-danger', dragging && 'rotate-[1.5deg] scale-[1.02] cursor-grabbing border-primary/60 shadow-2xl ring-2 ring-primary/70')}>
       <GripVertical className={cn('absolute left-0.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle/60 transition-opacity', dragging ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')} aria-hidden />
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
@@ -73,19 +61,27 @@ function LeadCardBody({ lead, stage, stages, onMove, dragging }: { lead: any; st
                 ...(lead.phone ? [{ label: `Call ${lead.phone}`, icon: <Phone className="h-4 w-4" />, onSelect: () => { window.location.href = `tel:${lead.phone}`; } }] : []),
                 ...(lead.email ? [{ label: 'Send email', icon: <Mail className="h-4 w-4" />, onSelect: () => { window.location.href = `mailto:${lead.email}`; } }] : []),
                 'sep' as const,
+                ...COMMUNICATION_METHODS.map((m) => ({ label: `Record: ${COMMUNICATION_LABELS[m].sent}`, icon: <MessageSquareText className="h-4 w-4" />, onSelect: () => { void recordOutreach(`/sales/leads/${lead.id}`, m).then(() => qc.invalidateQueries({ queryKey: ['pipeline'] })).catch((e: Error) => toast.error(e.message)); } })),
+                'sep' as const,
                 ...stages.filter((s) => s.id !== lead.stageId).map((s) => ({ label: `Move to ${s.name}`, icon: <ArrowRight className={cn('h-4 w-4', s.isWon && 'text-success', s.isLost && 'text-danger')} />, danger: !!s.isLost, onSelect: () => onMove(lead, s.id) })),
               ]}
             />
           </div>
         )}
       </div>
+      {lead.campaign && <p className="mt-1 flex items-center gap-1 truncate text-xs text-primary" title={`Campaign: ${lead.campaign.name}`}><Megaphone className="h-3 w-3 shrink-0" aria-hidden /><span className="truncate">{lead.campaign.name}</span></p>}
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className="font-semibold tabular">{lead.budget ? money(lead.budget) : <span className="font-normal text-subtle">No value</span>}</span>
         {!stage?.isWon && !stage?.isLost && <span className="text-xs text-subtle" title="Chance of winning">{prob}%</span>}
       </div>
       <div className="mt-2 flex items-center justify-between gap-2 text-xs">
-        <FollowUpChip at={lead.nextFollowUpAt} />
+        <FollowUpBadge lead={lead} closed={closed} />
+        <CommBadges comm={lead.comm} />
+      </div>
+      <div className="mt-2 flex items-center gap-1.5 text-xs text-subtle">
         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary" title={lead.owner?.name ?? 'Unassigned'}>{lead.owner ? initials(lead.owner.name) : '—'}</span>
+        <span className="truncate">{lead.owner?.name ?? 'Unassigned'}</span>
+        {lead.priority && <span className="ml-auto shrink-0"><Badge tone={lead.priority === 'High' ? 'danger' : lead.priority === 'Medium' ? 'warning' : 'neutral'}>{lead.priority}</Badge></span>}
       </div>
     </div>
   );
@@ -189,6 +185,11 @@ function LeadImportModal({ open, onOpenChange }: { open: boolean; onOpenChange: 
   );
 }
 
+const NO_FILTERS = { q: '', campaign: 'all', owner: 'all', stage: 'all', followUp: 'all', comm: 'all', priority: 'all', source: 'all', from: '', to: '' };
+const FilterSelect = ({ label, value, onChange, options, all }: { label: string; value: string; onChange: (v: string) => void; options: SelectOption[]; all: string }) => (
+  <div className="w-48" role="group" aria-label={label}><SearchableSelect value={value === 'all' ? '' : value} onChange={(v) => onChange(v || 'all')} options={options} placeholder={all} searchPlaceholder={`Search ${label.toLowerCase()}…`} /></div>
+);
+
 type PipelineData = { data: { stages: any[]; leads: any[] }; metrics: any };
 
 export function PipelinePage() {
@@ -209,10 +210,8 @@ export function PipelinePage() {
   const [importing, setImporting] = useState(false);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [view, setView] = useState<'board' | 'list'>(() => (localStorage.getItem('pipeline.view') as 'list') ?? 'board');
-  const [search, setSearch] = useState('');
-  const [owner, setOwner] = useState('all');
-  const [source, setSource] = useState('all');
-  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [f, setF] = usePersistentState('pipeline', NO_FILTERS);
+  const patch = (next: Partial<typeof NO_FILTERS>) => setF((x) => ({ ...x, ...next }));
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set(JSON.parse(localStorage.getItem('pipeline.collapsed') ?? '[]') as number[]));
 
   const switchView = (v: 'board' | 'list') => { setView(v); localStorage.setItem('pipeline.view', v); };
@@ -262,20 +261,31 @@ export function PipelinePage() {
   const { stages, leads } = q.data.data;
   const m = q.data.metrics;
   const stageOf = (l: any) => stages.find((s) => s.id === l.stageId);
-  const owners = [...new Map(leads.filter((l) => l.owner).map((l) => [l.owner.id, l.owner.name])).entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
-  const sources = [...new Set(leads.map((l) => l.source).filter(Boolean))].sort() as string[];
-  const term = search.trim().toLowerCase();
+  const isClosed = (l: any) => { const s = stageOf(l); return !!s && (s.isWon || s.isLost); };
+  // Overdue and upcoming dates only matter while the deal is open.
+  const stateOf = (l: any) => { const st = followUpState(l); return isClosed(l) && ['overdue', 'today', 'upcoming'].includes(st) ? null : st; };
+  const count = (list: any[], of: (l: any) => { id: number; name: string } | null) => { const m = new Map<number, { name: string; n: number }>(); for (const l of list) { const x = of(l); if (x) m.set(x.id, { name: x.name, n: (m.get(x.id)?.n ?? 0) + 1 }); } return [...m].sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, v]) => ({ value: String(id), label: `${v.name} (${v.n})` })); };
+  const keep = (options: SelectOption[], value: string) => (value === 'all' || options.some((o) => o.value === value) ? options : [...options, { value, label: 'Saved choice (0)' }]);
+  const campaignOptions = keep([{ value: 'none', label: `No campaign (${leads.filter((l) => !l.campaign).length})` }, ...count(leads, (l) => l.campaign)], f.campaign);
+  const ownerOptions = keep([{ value: 'me', label: 'My leads' }, { value: 'none', label: `Unassigned (${leads.filter((l) => !l.owner).length})` }, ...count(leads, (l) => l.owner)], f.owner);
+  const sources = [...new Set([...leads.map((l) => l.source).filter(Boolean), ...(f.source === 'all' ? [] : [f.source])])].sort() as string[];
+  const term = f.q.trim().toLowerCase();
+  const added = (l: any) => localDay(l.createdAt);
   const filtered = leads.filter((l) =>
     (!term || [l.name, l.referenceNo, l.contactPerson, l.email, l.phone].some((v) => v && String(v).toLowerCase().includes(term))) &&
-    (owner === 'all' || (owner === 'me' ? l.owner?.id === me?.id : owner === 'none' ? !l.owner : String(l.owner?.id) === owner)) &&
-    (source === 'all' || l.source === source) &&
-    (!overdueOnly || followUpState(l.nextFollowUpAt) === 'overdue'));
+    (f.campaign === 'all' || (f.campaign === 'none' ? !l.campaign : String(l.campaign?.id) === f.campaign)) &&
+    (f.owner === 'all' || (f.owner === 'me' ? l.owner?.id === me?.id : f.owner === 'none' ? !l.owner : String(l.owner?.id) === f.owner)) &&
+    (f.stage === 'all' || String(l.stageId) === f.stage) && (f.source === 'all' || l.source === f.source) &&
+    (f.priority === 'all' || (f.priority === 'none' ? !l.priority : l.priority === f.priority)) &&
+    (f.followUp === 'all' || stateOf(l) === f.followUp) && (!l.comm || matchesCommunication(l.comm, f.comm)) &&
+    (!f.from || added(l) >= f.from) && (!f.to || added(l) <= f.to));
   const openLeads = leads.filter((l) => { const s = stageOf(l); return s && !s.isWon && !s.isLost; });
   const totalOpen = openLeads.reduce((a, l) => a + Number(l.budget ?? 0), 0);
-  const overdueCount = openLeads.filter((l) => followUpState(l.nextFollowUpAt) === 'overdue').length;
-  const dueToday = openLeads.filter((l) => followUpState(l.nextFollowUpAt) === 'today').length;
-  const filtersActive = !!term || owner !== 'all' || source !== 'all' || overdueOnly;
-  const clearFilters = () => { setSearch(''); setOwner('all'); setSource('all'); setOverdueOnly(false); };
+  const overdueCount = openLeads.filter((l) => stateOf(l) === 'overdue').length;
+  const dueToday = openLeads.filter((l) => stateOf(l) === 'today').length;
+  const overdueOnly = f.followUp === 'overdue';
+  const filtersActive = (Object.keys(NO_FILTERS) as (keyof typeof NO_FILTERS)[]).some((k) => f[k] !== NO_FILTERS[k]);
+  const clearFilters = () => setF(NO_FILTERS);
   const activeLead = activeId !== null ? leads.find((l) => l.id === activeId) : null;
 
   return (
@@ -296,22 +306,26 @@ export function PipelinePage() {
         <Kpi icon={<TrendingUp />} label="Expected revenue" value={money(m.weightedValue)} hint="Value × chance of winning" info="Each open deal's value multiplied by its win probability, then added up." />
         <Kpi icon={<Trophy />} label="Won / lost" value={<><span className="text-success">{m.won}</span><span className="text-subtle"> / </span><span className="text-danger">{m.lost}</span></>} hint="All time" />
         <Kpi icon={<Percent />} label="Win rate" value={m.conversionPct === null ? '—' : `${m.conversionPct}%`} tone={m.conversionPct !== null && m.conversionPct >= 30 ? 'success' : undefined} hint="Won out of all closed deals" />
-        <Kpi icon={<CalendarClock />} label="Follow-ups overdue" value={overdueCount} tone={overdueCount ? 'danger' : 'success'} hint={dueToday ? `${dueToday} due today` : overdueCount ? 'Click to show them' : 'All on time'} onClick={overdueCount ? () => setOverdueOnly(true) : undefined} />
+        <Kpi icon={<CalendarClock />} label="Follow-ups overdue" value={overdueCount} tone={overdueCount ? 'danger' : 'success'} hint={dueToday ? `${dueToday} due today` : overdueCount ? 'Click to show them' : 'All on time'} onClick={overdueCount ? () => patch({ followUp: 'overdue' }) : undefined} />
       </div>
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-2">
         <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" aria-hidden />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, contact, ref…" className="pl-8" aria-label="Search leads" />
+          <Input value={f.q} onChange={(e) => patch({ q: e.target.value })} placeholder="Search name, contact, ref…" className="pl-8" aria-label="Search leads" />
         </div>
-        <Select value={owner} onChange={(e) => setOwner(e.target.value)} className="w-auto" aria-label="Owner">
-          <option value="all">All owners</option><option value="me">My deals</option><option value="none">Unassigned</option>
-          {owners.map(([id, name]) => <option key={id} value={String(id)}>{name}</option>)}
-        </Select>
-        {sources.length > 0 && <Select value={source} onChange={(e) => setSource(e.target.value)} className="w-auto" aria-label="Source"><option value="all">All sources</option>{sources.map((s) => <option key={s} value={s}>{s}</option>)}</Select>}
-        <Button variant={overdueOnly ? 'secondary' : 'ghost'} size="sm" onClick={() => setOverdueOnly((v) => !v)} aria-pressed={overdueOnly}><AlertTriangle className={cn('h-4 w-4', overdueOnly && 'text-danger')} aria-hidden />Overdue follow-ups</Button>
-        {filtersActive && <Button variant="ghost" size="sm" onClick={clearFilters}><X className="h-4 w-4" aria-hidden />Clear</Button>}
+        <FilterSelect label="Campaign" value={f.campaign} onChange={(campaign) => patch({ campaign })} options={campaignOptions} all={`All campaigns (${leads.length})`} />
+        <FilterSelect label="Assigned employee" value={f.owner} onChange={(owner) => patch({ owner })} options={ownerOptions} all="All employees" />
+        <Select value={f.stage} onChange={(e) => patch({ stage: e.target.value })} className="w-auto" aria-label="Lead status"><option value="all">All statuses</option>{stages.map((s) => <option key={s.id} value={String(s.id)}>{s.name}</option>)}</Select>
+        <Select value={f.followUp} onChange={(e) => patch({ followUp: e.target.value })} className="w-auto" aria-label="Follow-up status"><option value="all">All follow-ups</option>{FOLLOW_UP_STATES.map((s) => <option key={s} value={s}>{FOLLOW_UP_LABELS[s]}</option>)}</Select>
+        <Select value={f.comm} onChange={(e) => patch({ comm: e.target.value })} className="w-auto" aria-label="Communication status"><option value="all">All communication</option>{COMMUNICATION_METHODS.map((m) => <option key={m} value={m}>{COMMUNICATION_LABELS[m].sent}</option>)}{COMMUNICATION_METHODS.map((m) => <option key={`no_${m}`} value={`no_${m}`}>No {COMMUNICATION_LABELS[m].short} recorded</option>)}<option value="none">Nothing recorded</option></Select>
+        <Select value={f.priority} onChange={(e) => patch({ priority: e.target.value })} className="w-auto" aria-label="Priority"><option value="all">All priorities</option>{['High', 'Medium', 'Low'].map((x) => <option key={x}>{x}</option>)}<option value="none">No priority</option></Select>
+        {sources.length > 0 && <Select value={f.source} onChange={(e) => patch({ source: e.target.value })} className="w-auto" aria-label="Source"><option value="all">All sources</option>{sources.map((s) => <option key={s} value={s}>{s}</option>)}</Select>}
+        <span className="flex items-center gap-1 text-xs text-subtle">Added<Input type="date" value={f.from} max={f.to || undefined} onChange={(e) => patch({ from: e.target.value })} className="w-auto" aria-label="Added from" />–<Input type="date" value={f.to} min={f.from || undefined} onChange={(e) => patch({ to: e.target.value })} className="w-auto" aria-label="Added to" /></span>
+        <Button variant={overdueOnly ? 'secondary' : 'ghost'} size="sm" onClick={() => patch({ followUp: overdueOnly ? 'all' : 'overdue' })} aria-pressed={overdueOnly}><AlertTriangle className={cn('h-4 w-4', overdueOnly && 'text-danger')} aria-hidden />Overdue follow-ups</Button>
+        <Button variant={f.owner === 'none' ? 'secondary' : 'ghost'} size="sm" onClick={() => patch({ owner: f.owner === 'none' ? 'all' : 'none' })} aria-pressed={f.owner === 'none'}><UserX className="h-4 w-4" aria-hidden />Unassigned</Button>
+        {filtersActive && <Button variant="ghost" size="sm" onClick={clearFilters}><X className="h-4 w-4" aria-hidden />Reset filters</Button>}
         <div className="ml-auto flex items-center gap-2">
           {filtersActive && <span className="text-xs text-subtle">{filtered.length} of {leads.length} leads</span>}
           <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5" role="group" aria-label="View">
@@ -356,7 +370,9 @@ export function PipelinePage() {
             ) },
             { key: 'budget', header: 'Value', align: 'right', cell: (l: any) => <span className="font-medium tabular">{l.budget ? money(l.budget) : '—'}</span> },
             { key: 'prob', header: 'Chance', align: 'right', cell: (l: any) => { const s = stageOf(l); return s?.isWon || s?.isLost ? <Badge tone={s.isWon ? 'success' : 'danger'}>{s.isWon ? 'Won' : 'Lost'}</Badge> : <span className="tabular text-subtle">{l.winProbability ?? s?.probability ?? 0}%</span>; } },
-            { key: 'followup', header: 'Next follow-up', cell: (l: any) => <span className="text-xs"><FollowUpChip at={l.nextFollowUpAt} /></span> },
+            { key: 'followup', header: 'Next follow-up', cell: (l: any) => <FollowUpBadge lead={l} closed={isClosed(l)} /> },
+            { key: 'campaign', header: 'Campaign', cell: (l: any) => l.campaign?.name ?? <span className="text-subtle">No campaign</span> },
+            { key: 'comm', header: 'Outreach', cell: (l: any) => <CommBadges comm={l.comm} /> },
             { key: 'owner', header: 'Owner', cell: (l: any) => l.owner?.name ?? <span className="text-subtle">Unassigned</span> },
             { key: 'source', header: 'Source', cell: (l: any) => l.source ?? <span className="text-subtle">—</span> },
             { key: 'contact', header: '', cell: (l: any) => (

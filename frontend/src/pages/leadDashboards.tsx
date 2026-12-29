@@ -10,6 +10,7 @@ import { AlertTriangle, CalendarClock, CheckCircle2, Clock, Download, FileSearch
 import { get } from '@/lib/api';
 import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, Kpi, PageHeader, Skeleton } from '@/components/ui';
 import { cn, fmtDate, fmtDateTime, today, addDays } from '@/lib/utils';
+import { FollowUpBadge } from '@/modules/leads/LeadParts';
 
 const pct = (v: number | null | undefined) => (v == null ? '—' : `${v}%`);
 function exportCsv(name: string, rows: Record<string, unknown>[]) {
@@ -131,7 +132,7 @@ function LeadList({ title, rows, empty, danger }: { title: string; rows: any[]; 
       {!rows.length ? <p className="text-sm text-subtle">{empty}</p> : <ul className="divide-y divide-border">{rows.slice(0, 50).map((l) => (
         <li key={l.id}><Link to={`/sales/leads/${l.id}`} className="flex items-center justify-between gap-3 py-2 text-sm hover:bg-muted/30">
           <span className="min-w-0"><span className="block truncate font-medium">{l.name}</span><span className="block truncate text-xs text-subtle">{l.referenceNo} · {l.stage.name}{l.commMethod ? ` · ${l.commMethod === 'email' ? 'email' : 'phone'}` : ''}</span></span>
-          <span className="flex shrink-0 items-center gap-2 text-xs">{l.priority === 'High' && <Badge tone="danger">High</Badge>}<span className="tabular">{pct(l.winProbability)}</span>{l.nextFollowUpAt && <span className={cn(String(l.nextFollowUpAt).slice(0, 10) < today() ? 'text-danger' : 'text-subtle')}>{fmtDate(l.nextFollowUpAt)}</span>}</span>
+          <span className="flex shrink-0 items-center gap-2 text-xs">{l.priority === 'High' && <Badge tone="danger">High</Badge>}<span className="tabular">{pct(l.winProbability)}</span>{l.nextFollowUpAt && <FollowUpBadge lead={l} closed={l.stage?.isWon || l.stage?.isLost} />}</span>
         </Link></li>
       ))}</ul>}
     </Card>

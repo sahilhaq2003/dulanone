@@ -24,6 +24,9 @@ const DEFAULT_SETTINGS: Record<string, string> = {
   'finance.fiscalStartMonth': '4',
   'time.allowOverlappingEntries': 'false',
   'invoice.footer': 'Thank you for your business.',
+  'sales.followups.overdueEmails': 'true',
+  'sales.followups.reminderHours': '24',
+  'sales.followups.maxReminders': '0',
 };
 
 const PROMPTS = [

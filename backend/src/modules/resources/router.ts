@@ -11,8 +11,10 @@
  */
 import { Router } from 'express';
 import { RESOURCE_MAP, ResourceDef, buildSchema, FieldDef, REFERENCE_PREFIXES } from '@dulan/domain';
-import { prisma, route, notFound, forbidden, badRequest, pageQuery, paged, intParam, Prisma, unprocessable } from '../../lib/core.js';
+import { prisma, route, notFound, forbidden, badRequest, pageQuery, paged, intParam, Prisma, unprocessable, AppError } from '../../lib/core.js';
 import { audit, diff, nextNumber, enqueueJob, activity } from '../../lib/services.js';
+import { canAssignLeads, notifyNewFollowUp, notifyOwnerChange } from '../leads/service.js';
+import { findDuplicates } from '../campaigns/service.js';
 import { AuthUser, can, scope, currentUser, invalidatePrincipal } from '../../middleware/auth.js';
 
 const delegate = (def: ResourceDef) => (prisma as unknown as Record<string, any>)[def.model];
@@ -131,6 +133,34 @@ const AFTER_CREATE: Record<string, (tx: any, row: Record<string, any>, u: AuthUs
   'social-profiles': async (tx, row, u) => { await activity(tx, 'client', row.clientId, u.id, 'Social media onboarding started', 'onboarding'); },
 };
 
+// ------------------------------------------------------------------ leads edited through the generic form
+const ASSIGN_DENIED = 'Only a lead approver or a sales or campaign manager can assign a lead to someone else.';
+async function checkNewLead(u: AuthUser, data: Record<string, any>, allowDuplicate: boolean) {
+  if (data.ownerId && data.ownerId !== u.id && !canAssignLeads(u)) throw forbidden(ASSIGN_DENIED);
+  if (data.ownerId) data.assignedAt = new Date();
+  if (allowDuplicate) return;
+  const dup = await findDuplicates({ name: data.name, phone: data.phone, email: data.email });
+  if (dup.leads.length) {
+    const list = dup.leads.slice(0, 3).map((l) => `${l.referenceNo} “${l.name}”${l.owner ? ` (${l.owner.name})` : ''}`).join(', ');
+    throw new AppError(409, 'DUPLICATE_LEAD', `A lead with the same phone, email or business name already exists: ${list}.`, { leads: dup.leads.map((l) => ({ id: l.id, referenceNo: l.referenceNo })) });
+  }
+}
+function prepareLeadUpdate(u: AuthUser, before: Record<string, any>, data: Record<string, any>) {
+  if (data.ownerId !== undefined && data.ownerId !== before.ownerId) {
+    if (!canAssignLeads(u)) throw forbidden(ASSIGN_DENIED);
+    data.assignedAt = data.ownerId ? new Date() : null;
+  }
+  // Clearing the date in the form cancels the follow-up; it does not disappear without a trace.
+  if (data.nextFollowUpAt === null && before.nextFollowUpAt) Object.assign(data, { followUpStatus: 'cancelled', lastFollowUpAt: before.nextFollowUpAt, followUpClosedAt: new Date(), followUpClosedById: u.id });
+}
+async function leadChanged(before: Record<string, any> | null, after: Record<string, any>, u: AuthUser) {
+  const lead = { id: after.id as number, name: after.name as string, ownerId: after.ownerId as number | null };
+  if (before && before.ownerId !== after.ownerId) await activity(prisma, 'lead', lead.id, u.id, after.ownerId ? 'Lead reassigned' : 'Lead unassigned', 'assignment', { from: before.ownerId, to: after.ownerId });
+  await notifyOwnerChange(lead, before?.ownerId ?? null, lead.ownerId, u, '');
+  const at = after.nextFollowUpAt as Date | null;
+  if (at && at > new Date() && before?.nextFollowUpAt?.getTime() !== at.getTime()) await notifyNewFollowUp(lead, at, u.id);
+}
+
 export const resourcesRouter = Router();
 
 resourcesRouter.get('/r/:resource', route(async (req, res) => {
@@ -176,6 +206,7 @@ resourcesRouter.post('/r/:resource', route(async (req, res) => {
   const data = toPrismaData(def, input, u);
   if (def.stampUser && data[def.stampUser] == null) data[def.stampUser] = u.id;
   if (u.kind === 'CLIENT') throw forbidden();
+  if (def.key === 'leads') await checkNewLead(u, data, req.query.allowDuplicate === '1');
   const created = await prisma.$transaction(async (tx) => {
     if (def.key === 'employees') data.employeeNo = await nextEmployeeNo(tx);
     if (def.key === 'packages') data.code = await nextNumber(tx, 'package', 'PKG');
@@ -188,6 +219,7 @@ resourcesRouter.post('/r/:resource', route(async (req, res) => {
     await AFTER_CREATE[def.key]?.(tx, row, u);
     return row;
   });
+  if (def.key === 'leads') await leadChanged(null, created, u);
   res.status(201).json({ data: redact(def, u, created) });
 }));
 
@@ -200,6 +232,7 @@ resourcesRouter.patch('/r/:resource/:id', route(async (req, res) => {
   const idField = def.model === 'employeePrivate' ? 'employeeId' : 'id';
   const input = buildSchema(def, 'update').parse(req.body);
   const data = toPrismaData(def, input, u);
+  let previous: Record<string, any> | null = null;
   const updated = await prisma.$transaction(async (tx) => {
     const t = (tx as unknown as Record<string, any>)[def.model];
     const before = await t.findFirst({ where: { AND: [{ [idField]: id }, scopeWhere(def, u, def.permissions.edit)] } });
@@ -211,6 +244,8 @@ resourcesRouter.patch('/r/:resource/:id', route(async (req, res) => {
       }
       throw notFound();
     }
+    previous = before;
+    if (def.key === 'leads') prepareLeadUpdate(u, before, data);
     // Versioned records: a changed message body or package price is a new version (agreed terms keep the old snapshot).
     if (def.key === 'message-templates' && data.body !== undefined && data.body !== before.body) data.version = (before.version ?? 1) + 1;
     if (def.key === 'packages' && data.price !== undefined && String(data.price) !== String(before.price)) data.priceVersion = new Date().toISOString().slice(0, 10);
@@ -222,6 +257,7 @@ resourcesRouter.patch('/r/:resource/:id', route(async (req, res) => {
     await audit(tx, u.id, `${def.key}.updated`, def.key, id, details, req.ip);
     return row;
   });
+  if (def.key === 'leads') await leadChanged(previous, updated, u);
   res.json({ data: redact(def, u, updated) });
 }));
 
@@ -320,6 +356,8 @@ const CONNECTED: Record<string, {
         await tx.leadEmailActivity.deleteMany({ where: { leadId: row.id } });
         removed.push(`${emails.length} email record(s)`);
       }
+      const sent = await tx.leadCommunication.deleteMany({ where: { leadId: row.id } });
+      if (sent.count) removed.push(`${sent.count} WhatsApp / contact form record(s)`);
       const calls = await tx.salesCall.deleteMany({ where: { leadId: row.id } });
       if (calls.count) removed.push(`${calls.count} call record(s)`);
       // Meetings that belong only to this lead go with it; meetings shared with a client stay.

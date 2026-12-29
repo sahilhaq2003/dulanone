@@ -1,5 +1,5 @@
 /** Cross-cutting services: settings, audit, numbering, notifications, activity, email queue, jobs. */
-import { formatReference } from '@dulan/domain';
+import { formatReference, defaultNotificationPriority, NotificationPriority } from '@dulan/domain';
 import { prisma, Tx, Prisma, logger } from './core.js';
 
 type Db = Tx | typeof prisma;
@@ -62,7 +62,7 @@ export async function activity(db: Db, entityType: string, entityId: number, use
   await db.activity.create({ data: { entityType, entityId, userId, body, kind, meta: (meta ?? undefined) as Prisma.InputJsonValue } });
 }
 
-export interface NotifyInput { userIds: (number | null | undefined)[]; type: string; title: string; body: string; entityType?: string; entityId?: number; link?: string; dedupeKey?: string }
+export interface NotifyInput { userIds: (number | null | undefined)[]; type: string; title: string; body: string; entityType?: string; entityId?: number; link?: string; dedupeKey?: string; priority?: NotificationPriority; /** The caller sends its own email. */ noEmail?: boolean }
 let emitter: ((userId: number, event: string, payload: unknown) => void) | null = null;
 export const setRealtimeEmitter = (fn: typeof emitter) => { emitter = fn; };
 export const emitToUser = (userId: number, event: string, payload: unknown) => emitter?.(userId, event, payload);
@@ -75,8 +75,9 @@ export async function notify(n: NotifyInput, db: Db = prisma): Promise<void> {
   const users = [...new Set(n.userIds.filter((x): x is number => !!x))];
   for (const userId of users) {
     try {
-      const created = await db.notification.create({ data: { userId, type: n.type, title: n.title.slice(0, 190), body: n.body, entityType: n.entityType, entityId: n.entityId, link: n.link, dedupeKey: n.dedupeKey } });
+      const created = await db.notification.create({ data: { userId, type: n.type, title: n.title.slice(0, 190), body: n.body, entityType: n.entityType, entityId: n.entityId, link: n.link, dedupeKey: n.dedupeKey, priority: n.priority ?? defaultNotificationPriority(n.type) } });
       emitToUser(userId, 'notification', created);
+      if (n.noEmail) continue;
       const pref = await db.notificationPreference.findUnique({ where: { userId_type: { userId, type: n.type } } });
       if (pref?.email) {
         const user = await db.user.findUnique({ where: { id: userId }, select: { email: true, active: true } });
@@ -101,8 +102,8 @@ export async function usersWithPermission(permission: string, db: Db = prisma): 
 }
 
 // ------------------------------------------------------------------ email & jobs
-export async function queueEmail(db: Db, eventKey: string, recipient: string, subject: string, body: string): Promise<void> {
-  await db.emailOutbox.upsert({ where: { eventKey }, create: { eventKey, recipient, subject: subject.slice(0, 190), body }, update: {} });
+export async function queueEmail(db: Db, eventKey: string, recipient: string, subject: string, body: string, about: { leadId?: number; followUpAt?: Date } = {}): Promise<void> {
+  await db.emailOutbox.upsert({ where: { eventKey }, create: { eventKey, recipient, subject: subject.slice(0, 190), body, ...about }, update: {} });
   await enqueueJob(db, 'email.send', { eventKey }, { uniqueKey: `email:${eventKey}` });
 }
 

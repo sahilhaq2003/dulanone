@@ -400,6 +400,7 @@ model Notification {
   entityId   Int?
   link       String?   @db.VarChar(255)
   dedupeKey  String?   @db.VarChar(160)
+  priority   String    @default("normal") @db.VarChar(10)
   readAt     DateTime?
   emailedAt  DateTime?
   createdAt  DateTime  @default(now())
@@ -407,6 +408,7 @@ model Notification {
 
   @@unique([userId, dedupeKey])
   @@index([userId, readAt])
+  @@index([userId, type, createdAt])
   @@map("notifications")
 }
 
@@ -443,10 +445,14 @@ model EmailOutbox {
   attempts  Int       @default(0)
   lastError String?   @db.VarChar(250)
   sentAt    DateTime?
+  // Set for overdue follow-up warnings.
+  leadId    Int?
+  followUpAt DateTime?
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
   @@index([status])
+  @@index([leadId, createdAt])
   @@map("email_outbox")
 }
 
@@ -1045,6 +1051,11 @@ model Lead {
   winProbability   Int?
   requirements     String?   @db.Text
   nextFollowUpAt   DateTime?
+  // Result of the last follow-up (completed / cancelled); the next one is nextFollowUpAt.
+  followUpStatus   String?   @db.VarChar(20)
+  lastFollowUpAt   DateTime?
+  followUpClosedAt DateTime?
+  followUpClosedById Int?
   lostReason       String?   @db.Text
   lostAt           DateTime? @db.Date
   holdUntil        DateTime? @db.Date
@@ -1084,6 +1095,7 @@ model Lead {
   trial              TrialEnrollment?
   research           LeadResearch?           @relation(fields: [researchId], references: [id], onDelete: SetNull)
   emailActivities    LeadEmailActivity[]
+  communications     LeadCommunication[]
   probabilityHistory LeadProbabilityChange[]
   industry           Industry?               @relation(fields: [industryId], references: [id], onDelete: SetNull)
   package            ServicePackage?         @relation(fields: [packageId], references: [id], onDelete: SetNull)
@@ -2630,6 +2642,8 @@ model PaymentSubmission {
   clientEmail  String    @db.VarChar(254)
   note         String?   @db.Text
   status       String    @default("Pending") @db.VarChar(20)
+  verifiedAmount Decimal? @db.Decimal(18, 2)
+  method       String?   @db.VarChar(40)
   reviewNote   String?   @db.Text
   proofFileId  Int?
   requestKey   String    @unique @db.VarChar(64)
@@ -3252,6 +3266,7 @@ model LeadResearch {
   updatedAt          DateTime            @updatedAt
   lead               Lead?
   emails             LeadEmailActivity[]
+  communications     LeadCommunication[]
 
   @@index([researcherId, status])
   @@index([status, submittedAt])
@@ -3278,6 +3293,26 @@ model ResearchDocument {
   @@index([assignedToId, deletedAt])
   @@index([uploadedById, deletedAt])
   @@map("research_documents")
+}
+
+/// WhatsApp messages and contact forms an employee recorded. Emails are in LeadEmailActivity.
+model LeadCommunication {
+  id         Int           @id @default(autoincrement())
+  leadId     Int?
+  researchId Int?
+  campaignId Int?
+  userId     Int?
+  method     String        @db.VarChar(20)
+  status     String        @default("confirmed") @db.VarChar(20)
+  sentAt     DateTime
+  notes      String?       @db.Text
+  createdAt  DateTime      @default(now())
+  lead       Lead?         @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  research   LeadResearch? @relation(fields: [researchId], references: [id], onDelete: SetNull)
+
+  @@index([leadId, method, status])
+  @@index([researchId, method, status])
+  @@map("lead_communications")
 }
 
 model LeadEmailActivity {

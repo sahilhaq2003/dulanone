@@ -437,26 +437,6 @@ export function MyWorkspace() {
   );
 }
 
-export function NotificationsPage() {
-  const qc = useQueryClient();
-  const q = useQuery({ queryKey: ['notifications', 'all'], queryFn: () => get<{ data: any[]; unread: number }>('/notifications', { limit: 200 }) });
-  const prefs = useQuery({ queryKey: ['notification-prefs'], queryFn: () => get<{ data: { type: string; inApp: boolean; email: boolean }[] }>('/notifications/preferences') });
-  const [showPrefs, setShowPrefs] = useState(false);
-  return (
-    <div className="max-w-3xl space-y-4">
-      <PageHeader title="Notifications" description={`${q.data?.unread ?? 0} unread`} actions={<><Button variant="outline" onClick={() => setShowPrefs(true)}>Preferences</Button><Button variant="outline" onClick={() => post('/notifications/read', { all: true }).then(() => qc.invalidateQueries({ queryKey: ['notifications'] }))}>Mark all read</Button></>} />
-      <Card>{!q.data?.data.length ? <EmptyState title="No notifications" /> : <ul className="divide-y divide-border">{q.data.data.map((n) => <li key={n.id} className={`py-2.5 ${n.readAt ? 'opacity-70' : ''}`}><div className="flex justify-between gap-2"><Link to={n.link ?? '#'} onClick={() => post('/notifications/read', { ids: [n.id] })} className={`text-sm hover:underline ${n.readAt ? '' : 'font-medium'}`}>{n.title}</Link><span className="shrink-0 text-xs text-subtle">{fmtDateTime(n.createdAt)}</span></div><p className="text-sm text-subtle">{n.body}</p></li>)}</ul>}</Card>
-      <Modal open={showPrefs} onOpenChange={setShowPrefs} title="Notification preferences" footer={<Button onClick={async () => { await fetchSave(prefs.data?.data ?? []); setShowPrefs(false); }}>Save</Button>}>
-        <table className="w-full text-sm"><thead className="text-xs text-subtle"><tr><th className="text-left">Event</th><th>In-app</th><th>Email</th></tr></thead><tbody>{prefs.data?.data.map((p) => <tr key={p.type} className="border-t border-border"><td className="py-1.5">{titleCase(p.type.replace('.', ' '))}</td><td className="text-center"><input type="checkbox" defaultChecked={p.inApp} onChange={(e) => (p.inApp = e.target.checked)} aria-label={`${p.type} in-app`} /></td><td className="text-center"><input type="checkbox" defaultChecked={p.email} onChange={(e) => (p.email = e.target.checked)} aria-label={`${p.type} email`} /></td></tr>)}</tbody></table>
-      </Modal>
-    </div>
-  );
-}
-async function fetchSave(preferences: { type: string; inApp: boolean; email: boolean }[]) {
-  const { put } = await import('@/lib/api');
-  await put('/notifications/preferences', { preferences });
-}
-
 export function Sparkline({ data, k }: { data: Record<string, number>[]; k: string }) {
   return <ResponsiveContainer width="100%" height={40}><LineChart data={data}><Line type="monotone" dataKey={k} stroke="rgb(var(--primary))" dot={false} strokeWidth={2} /></LineChart></ResponsiveContainer>;
 }

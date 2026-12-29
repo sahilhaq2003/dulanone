@@ -7,6 +7,7 @@
  */
 import { campaignSweep } from '../modules/campaigns/service.js';
 import { followUpSweep } from '../modules/pipeline/router.js';
+import { overdueFollowUpSweep, staleOverdueEmail } from '../modules/leads/service.js';
 import os from 'node:os';
 import { retryDelayMs, canPublish, localDate, addDays } from '@dulan/domain';
 import { prisma, logger, Prisma, dateOnly, ymd } from '../lib/core.js';
@@ -17,16 +18,24 @@ import { currentContentHash, markPublishedIfComplete } from '../modules/social/r
 import { attendanceIdleSweep } from '../modules/time/attendance.js';
 import { targetSweep } from '../modules/targets/router.js';
 
-type Handler = (payload: Record<string, any>) => Promise<void>;
+type Handler = (payload: Record<string, any>, lastAttempt: boolean) => Promise<void>;
 const WORKER = `${os.hostname()}-${process.pid}`;
 const TZ = 'Asia/Colombo';
 
 const handlers: Record<string, Handler> = {
-  async 'email.send'({ eventKey }) {
+  async 'email.send'({ eventKey }, lastAttempt) {
     const m = await prisma.emailOutbox.findUnique({ where: { eventKey } });
-    if (!m || m.status === 'sent') return;
-    const r = await sendEmail(m.recipient, m.subject, m.body);
-    await prisma.emailOutbox.update({ where: { id: m.id }, data: { status: r === 'sent' ? 'sent' : 'skipped', attempts: { increment: 1 }, sentAt: r === 'sent' ? new Date() : null } });
+    if (!m || m.status === 'sent' || m.status === 'cancelled') return;
+    const stale = await staleOverdueEmail(m);
+    if (stale) { await prisma.emailOutbox.update({ where: { id: m.id }, data: { status: 'cancelled', lastError: stale } }); return; }
+    let r: 'sent' | 'skipped';
+    try { r = await sendEmail(m.recipient, m.subject, m.body); }
+    catch (e) {
+      // Keep the failure on the email itself; the job retries with back-off until its last attempt.
+      await prisma.emailOutbox.update({ where: { id: m.id }, data: { status: lastAttempt ? 'failed' : 'retrying', attempts: { increment: 1 }, lastError: (e as Error).message.slice(0, 250) } });
+      throw e;
+    }
+    await prisma.emailOutbox.update({ where: { id: m.id }, data: { status: r, attempts: { increment: 1 }, sentAt: r === 'sent' ? new Date() : null, lastError: r === 'sent' ? null : 'Email sending is not configured.' } });
   },
 
   async 'social.publish'({ publishJobId }) {
@@ -176,7 +185,7 @@ const handlers: Record<string, Handler> = {
 
 async function claimNext(): Promise<{ id: number; type: string; payload: Prisma.JsonValue; attempts: number; maxAttempts: number } | null> {
   return prisma.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM jobs WHERE status IN ('PENDING','FAILED') AND runAt <= NOW(3) ORDER BY runAt LIMIT 1 FOR UPDATE SKIP LOCKED`;
+    const rows = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM jobs WHERE status IN ('PENDING','FAILED') AND runAt <= UTC_TIMESTAMP(3) ORDER BY runAt LIMIT 1 FOR UPDATE SKIP LOCKED`;
     if (!rows.length) return null;
     return tx.job.update({ where: { id: Number(rows[0].id) }, data: { status: 'RUNNING', lockedBy: WORKER, lockedAt: new Date(), attempts: { increment: 1 } } });
   });
@@ -188,7 +197,7 @@ export async function runOnce(): Promise<boolean> {
   const h = handlers[job.type];
   try {
     if (!h) throw new Error(`No handler for job type ${job.type}`);
-    await h((job.payload ?? {}) as Record<string, any>);
+    await h((job.payload ?? {}) as Record<string, any>, job.attempts >= job.maxAttempts);
     await prisma.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', finishedAt: new Date(), lastError: null } });
   } catch (e) {
     const dead = job.attempts >= job.maxAttempts;
@@ -204,6 +213,7 @@ async function recoverStale() {
 }
 
 let lastAttendanceSweepMinute = '';
+let nextOverdueSweep = 0;
 async function schedule() {
   const now = new Date();
   const local = new Date(now.getTime() + 330 * 60_000);
@@ -216,6 +226,11 @@ async function schedule() {
   if (minute !== lastAttendanceSweepMinute) {
     lastAttendanceSweepMinute = minute;
     await attendanceIdleSweep(now);
+  }
+  // Overdue follow-ups are checked every 5 minutes (unique keys prevent repeats). A failure must not hold up other jobs.
+  if (now.getTime() >= nextOverdueSweep) {
+    nextOverdueSweep = now.getTime() + 5 * 60_000;
+    try { await overdueFollowUpSweep(now); } catch (e) { logger.error({ err: (e as Error).message }, 'Overdue follow-up check failed'); }
   }
 }
 
