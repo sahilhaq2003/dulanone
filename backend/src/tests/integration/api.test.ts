@@ -310,6 +310,11 @@ run('Dulan One API (integration)', () => {
     expect((await decideAs('hr', b.approvalId, { decision: 'REJECTED', comment: 'Busy week' })).status).toBe(200);
     expect((await prisma.leaveRequest.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('APPROVED');
     expect((await prisma.leaveRequest.findUniqueOrThrow({ where: { id: b.id } })).status).toBe('REJECTED');
+    // The employee is emailed once, for the accepted request only.
+    const mails = await prisma.emailOutbox.findMany({ where: { eventKey: { startsWith: 'leave-approved-' } } });
+    expect(mails.map((m) => [m.eventKey, m.recipient])).toEqual([[`leave-approved-${a.id}`, 'designer@test.local']]);
+    expect(mails[0].body).toContain('2027-03-01');
+    expect(await prisma.job.count({ where: { uniqueKey: `email:leave-approved-${a.id}` } })).toBe(1);
   });
 
   it('content cannot be scheduled before approval and edits after approval revoke it', async () => {

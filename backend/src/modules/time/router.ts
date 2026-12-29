@@ -10,7 +10,7 @@ import {
   availableMinutes, utilisationPct, workloadBand, timesheetTransition, PeriodType, addDays, isoWeekday, scopeFor,
 } from '@dulan/domain';
 import { prisma, Tx, route, intParam, notFound, forbidden, badRequest, conflict, dateOnly, ymd, toDec } from '../../lib/core.js';
-import { audit, getSetting } from '../../lib/services.js';
+import { audit, getSetting, queueEmail } from '../../lib/services.js';
 import { AuthUser, currentUser, can, assertCan, staffOnly } from '../../middleware/auth.js';
 import { canDecideApproval, createApproval, registerApprovalEffects } from '../approvals/service.js';
 import { recalcTaskTime } from '../projects/service.js';
@@ -458,7 +458,17 @@ timeRouter.post('/time/leave', route(async (req, res) => {
   res.status(201).json({ data: lr });
 }));
 registerApprovalEffects('leave', {
-  onApproved: async (tx, r) => { await tx.leaveRequest.update({ where: { id: r.entityId }, data: { status: 'APPROVED' } }); },
+  onApproved: async (tx, r, actor) => {
+    const lr = await tx.leaveRequest.update({ where: { id: r.entityId }, data: { status: 'APPROVED' }, include: { leaveType: true, employee: { include: { user: { select: { id: true, email: true, active: true } } } } } });
+    const { employee } = lr;
+    const to = employee.user ? (employee.user.active ? employee.user.email : null) : employee.email;
+    if (!to) return;
+    // Employees who turned on email for approval decisions already get one from notify().
+    if (employee.user && (await tx.notificationPreference.findUnique({ where: { userId_type: { userId: employee.user.id, type: 'approval.decided' } } }))?.email) return;
+    const from = ymd(lr.startDate), until = ymd(lr.endDate);
+    await queueEmail(tx, `leave-approved-${lr.id}`, to, 'Your leave request has been accepted',
+      `Hello ${employee.name},\n\nYour leave request has been accepted by ${actor.name}.\n\nLeave type: ${lr.leaveType.name}\nDates: ${from === until ? from : `${from} to ${until}`}\nDays: ${Number(lr.days)}\n\nDulan One`);
+  },
   onRejected: async (tx, r) => { await tx.leaveRequest.update({ where: { id: r.entityId }, data: { status: 'REJECTED' } }); },
 });
 
