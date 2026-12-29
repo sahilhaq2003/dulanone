@@ -21,7 +21,7 @@ import { ResourceForm, RefSelect } from '@/modules/resources/ResourceForm';
 import { RecordDeleteButtons } from '@/modules/resources/ResourcePages';
 import { FilesPanel } from '@/modules/shared/FilesPanel';
 import { ClientServicesPanel } from './clientServices';
-import { campaignColor, tint } from '@/lib/campaignColor';
+import { campaignColor, campaignRowStyle, tint } from '@/lib/campaignColor';
 import { cn, money, fmtDate, fmtDateTime, localDay, today, titleCase } from '@/lib/utils';
 
 /* ------------------------------------------------------------------ pipeline board */
@@ -368,6 +368,7 @@ export function PipelinePage() {
         <DataTable
           rows={[...filtered].sort((a, b) => (stageOf(a)?.position ?? 0) - (stageOf(b)?.position ?? 0) || Number(b.budget ?? 0) - Number(a.budget ?? 0))}
           onRowClick={(l: any) => nav(`/sales/leads/${l.id}`)}
+          rowStyle={(l: any) => (l.campaign ? campaignRowStyle(campaignColor(l.campaign)) : undefined)}
           empty={<EmptyState title="No leads match these filters" action={<Button variant="outline" size="sm" onClick={clearFilters}>Clear filters</Button>} />}
           columns={[
             { key: 'name', header: 'Lead', cell: (l: any) => <div className="min-w-0"><p className="truncate font-medium">{l.name}</p><p className="truncate text-xs text-subtle">{l.contactPerson ? `${l.contactPerson} · ` : ''}{l.referenceNo}</p></div> },

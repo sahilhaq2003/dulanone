@@ -14,7 +14,7 @@ import { ResourceForm, RefSelect } from './ResourceForm';
 import { FilesPanel } from '@/modules/shared/FilesPanel';
 import { PackageCampaigns } from './PackageCampaigns';
 import { DocumentTile } from '@/modules/shared/DocumentTile';
-import { campaignColor, tint } from '@/lib/campaignColor';
+import { campaignColor, campaignRowStyle, tint } from '@/lib/campaignColor';
 import { CUSTOM_CREATE } from './customCreate';
 
 /** Custom detail routes for resources that have richer workspaces. */
@@ -87,6 +87,16 @@ export function ResourceListPage({ resourceKey, embedded, presetFilters, title }
   const pkgLinks = useQuery({ queryKey: ['package-campaign-links'], queryFn: () => get<{ data: { packageId: number; id: number; code: string; name: string; color: string | null }[] }>('/packages/campaign-links'), enabled: isPackages && !!def && can(def.permissions.view), staleTime: 30_000 });
   const campaignsByPackage = new Map<number, { id: number; name: string; color: string }[]>();
   for (const l of pkgLinks.data?.data ?? []) campaignsByPackage.set(l.packageId, [...(campaignsByPackage.get(l.packageId) ?? []), { id: l.id, name: l.name, color: campaignColor(l) }]);
+  // Leads: tint each row with the colour of its campaign.
+  const isLeads = key === 'leads';
+  const leadCampaignIds = isLeads ? [...new Set((list.data?.data ?? []).map((r) => r.campaignId as number | null).filter((x): x is number => !!x))].sort((a, b) => a - b).join(',') : '';
+  const leadCampaigns = useQuery({ queryKey: ['lead-campaigns', leadCampaignIds], queryFn: () => get<{ data: { id: number; name: string; color: string | null }[] }>('/sales/lead-campaigns', { ids: leadCampaignIds }), enabled: !!leadCampaignIds, staleTime: 30_000, placeholderData: keepPreviousData });
+  const leadCampaign = (r: Record<string, unknown>) => {
+    // Wait for the saved colours, so rows do not flash a different one first.
+    if (!r.campaignId || !leadCampaigns.data) return null;
+    const c = leadCampaigns.data.data.find((x) => x.id === r.campaignId) ?? { id: r.campaignId as number, name: 'Restricted campaign', color: null };
+    return { name: c.name, color: campaignColor(c) };
+  };
   if (!def) return <EmptyState title="Unknown section" />;
   if (!can(def.permissions.view)) return <EmptyState title="No access" body="You do not have permission to view this section." />;
 
@@ -100,9 +110,19 @@ export function ResourceListPage({ resourceKey, embedded, presetFilters, title }
       return <span className="flex flex-wrap gap-1">{cs.map((c) => <span key={c.id} className="inline-flex max-w-[14rem] items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium" style={{ borderColor: tint(c.color, 0.35), backgroundColor: tint(c.color, 0.12), color: c.color }}><span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: c.color }} /><span className="truncate">{c.name}</span></span>)}</span>;
     },
   });
-  const rowStyle = isPackages ? (r: Record<string, unknown>) => {
+  if (isLeads) columns.splice(2, 0, {
+    key: '_campaign', header: 'Campaign',
+    cell: (r) => {
+      const c = leadCampaign(r);
+      return c ? <span className="flex max-w-[14rem] items-center gap-1.5" title={c.name}><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: c.color }} aria-hidden /><span className="truncate">{c.name}</span></span> : <span className="text-subtle">—</span>;
+    },
+  });
+  const rowStyle = isLeads ? (r: Record<string, unknown>) => {
+    const c = leadCampaign(r);
+    return c ? campaignRowStyle(c.color) : undefined;
+  } : isPackages ? (r: Record<string, unknown>) => {
     const c = campaignsByPackage.get(r.id as number)?.[0];
-    return c ? { backgroundColor: tint(c.color, 0.07), boxShadow: `inset 3px 0 0 ${c.color}` } : undefined;
+    return c ? campaignRowStyle(c.color) : undefined;
   } : undefined;
   const Custom = CUSTOM_CREATE[key];
   const canCreate = !!def.permissions.create && can(def.permissions.create) && (!def.readOnly || !!Custom) && (def.key !== 'quotations' || !!Custom);

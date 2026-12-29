@@ -112,6 +112,9 @@ run('Leads, follow-ups and payments (integration)', () => {
     const l = await mk({ ownerId: ids.sales1, campaignId: ids.locked });
     const row = (await http().get('/api/sales/pipeline').set(as('sales1'))).body.data.leads.find((x: { id: number }) => x.id === l.id);
     expect(row.campaign.name).toBe('Restricted campaign');
+    await mk({ ownerId: ids.sales1, campaignId: ids.campaign });
+    const colours = (await http().get('/api/sales/lead-campaigns').set(as('sales1')).query({ ids: `${ids.locked},${ids.campaign}` })).body.data;
+    expect(colours).toEqual([{ id: ids.campaign, name: 'Hotel outreach', color: null }]);
     const free = await mk({ ownerId: ids.sales1 });
     expect((await http().get('/api/sales/pipeline').set(as('sales1'))).body.data.leads.find((x: { id: number }) => x.id === free.id).campaign).toBeNull();
   });

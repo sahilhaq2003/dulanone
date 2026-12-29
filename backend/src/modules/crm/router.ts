@@ -233,6 +233,17 @@ crmRouter.get('/packages/:id/pdf', route(async (req, res) => {
   res.end(pdf);
 }));
 
+/** Name and colour of the campaigns on a page of leads (?ids=1,2), so the lead list can tint rows by campaign. */
+crmRouter.get('/sales/lead-campaigns', route(async (req, res) => {
+  const u = currentUser(req);
+  assertCan(u, leadDef.permissions.view);
+  const ids = String(req.query.ids ?? '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
+  // Only campaigns of leads this person can see; locked campaigns stay hidden without access.
+  const used = ids.length ? await prisma.lead.findMany({ where: { AND: [scopeWhere(leadDef, u), { campaignId: { in: ids } }] }, select: { campaignId: true }, distinct: ['campaignId'] }) : [];
+  const data = used.length ? await prisma.salesCampaign.findMany({ where: { AND: [{ id: { in: used.map((l) => l.campaignId!) } }, campaignAccessWhere(u)] }, select: { id: true, name: true, color: true } }) : [];
+  res.json({ data });
+}));
+
 /** Every package's campaigns (name and colour) so the package list can tint rows by campaign. */
 crmRouter.get('/packages/campaign-links', route(async (req, res) => {
   assertCan(currentUser(req), 'services.view');
