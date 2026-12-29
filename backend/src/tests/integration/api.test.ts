@@ -279,6 +279,39 @@ run('Dulan One API (integration)', () => {
     expect(await prisma.notification.count({ where: { userId: ids.admin, type: 'attendance.auto_clock_out', entityId: attendanceId } })).toBe(1);
   });
 
+  it('leave: HR can accept and reject requests assigned to a manager; others cannot', async () => {
+    const { hashPassword } = await import('../../modules/auth/router.js');
+    const { roleId } = await import('@dulan/domain');
+    const hr = await prisma.user.create({ data: { name: 'hr', email: 'hr@test.local', passwordHash: await hashPassword('Test-Password-123'), roleId: roleId('hr_officer') } });
+    tokens.hr = (await request(app).post('/api/auth/login').send({ email: 'hr@test.local', password: 'Test-Password-123' })).body.accessToken;
+    const type = await prisma.leaveType.create({ data: { name: 'Test leave', annualDays: 14 } });
+    const mkLeave = async (userId: number, managerId: number, day: string) => {
+      const e = await prisma.employee.upsert({ where: { userId }, update: {}, create: { userId, employeeNo: `T-${userId}`, name: `Emp ${userId}` } });
+      const { createApproval } = await import('../../modules/approvals/service.js');
+      return prisma.$transaction(async (tx) => {
+        const lr = await tx.leaveRequest.create({ data: { employeeId: e.id, leaveTypeId: type.id, startDate: new Date(day), endDate: new Date(day), days: 1 } });
+        const a = await createApproval(tx, { type: 'leave', entityType: 'leave_request', entityId: lr.id, title: 'Leave', requestedById: userId, managerUserId: managerId });
+        return tx.leaveRequest.update({ where: { id: lr.id }, data: { approvalId: a.id } });
+      });
+    };
+    const a = await mkLeave(ids.designer, ids.mm, '2027-03-01');
+    const b = await mkLeave(ids.designer, ids.mm, '2027-03-02');
+    const own = await mkLeave(hr.id, ids.mm, '2027-03-03');
+    const review = async (who: string) => (await request(app).get('/api/time/leave/to-review').set(as(who))).body.data.map((l: { id: number }) => l.id);
+    expect(await review('hr')).toEqual([a.id, b.id]);
+    expect(await review('mm')).toEqual([a.id, b.id, own.id]);
+    expect(await review('admin')).toEqual([a.id, b.id, own.id]);
+    expect(await review('sales1')).toEqual([]);
+    const decideAs = (who: string, id: number | null, body: object) => request(app).post(`/api/approvals/${id}/decision`).set(as(who)).send(body);
+    expect((await request(app).get(`/api/approvals/${a.approvalId}`).set(as('hr'))).body.data.canDecide).toBe(true);
+    expect((await decideAs('sales1', a.approvalId, { decision: 'APPROVED' })).status).toBeGreaterThanOrEqual(400);
+    expect((await decideAs('hr', own.approvalId, { decision: 'APPROVED' })).status).toBeGreaterThanOrEqual(400);
+    expect((await decideAs('hr', a.approvalId, { decision: 'APPROVED' })).status).toBe(200);
+    expect((await decideAs('hr', b.approvalId, { decision: 'REJECTED', comment: 'Busy week' })).status).toBe(200);
+    expect((await prisma.leaveRequest.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('APPROVED');
+    expect((await prisma.leaveRequest.findUniqueOrThrow({ where: { id: b.id } })).status).toBe('REJECTED');
+  });
+
   it('content cannot be scheduled before approval and edits after approval revoke it', async () => {
     const c = await request(app).post('/api/social/content').set(as('mm')).send({ title: 'Post 1', clientId: ids.otherClient, contentTypeId: 1, platforms: ['facebook'], caption: 'Hello', assignees: [{ userId: ids.designer, role: 'designer' }] });
     expect(c.status).toBe(201);

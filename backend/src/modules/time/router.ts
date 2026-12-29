@@ -12,7 +12,7 @@ import {
 import { prisma, Tx, route, intParam, notFound, forbidden, badRequest, conflict, dateOnly, ymd, toDec } from '../../lib/core.js';
 import { audit, getSetting } from '../../lib/services.js';
 import { AuthUser, currentUser, can, assertCan, staffOnly } from '../../middleware/auth.js';
-import { createApproval, registerApprovalEffects } from '../approvals/service.js';
+import { canDecideApproval, createApproval, registerApprovalEffects } from '../approvals/service.js';
 import { recalcTaskTime } from '../projects/service.js';
 import { attendanceWorkDate } from './attendance.js';
 
@@ -461,6 +461,22 @@ registerApprovalEffects('leave', {
   onApproved: async (tx, r) => { await tx.leaveRequest.update({ where: { id: r.entityId }, data: { status: 'APPROVED' } }); },
   onRejected: async (tx, r) => { await tx.leaveRequest.update({ where: { id: r.entityId }, data: { status: 'REJECTED' } }); },
 });
+
+/** Pending leave requests the current user can accept or reject. */
+timeRouter.get('/time/leave/to-review', route(async (req, res) => {
+  const u = currentUser(req);
+  const pending = await prisma.leaveRequest.findMany({
+    where: { status: 'PENDING', approvalId: { not: null } }, orderBy: { startDate: 'asc' },
+    select: { id: true, startDate: true, endDate: true, days: true, reason: true, approvalId: true, employee: { select: { name: true } }, leaveType: { select: { name: true } } },
+  });
+  const approvals = new Map((await prisma.approvalRequest.findMany({ where: { id: { in: pending.map((l) => l.approvalId!) } }, include: { steps: true } })).map((a) => [a.id, a]));
+  const data = [];
+  for (const l of pending) {
+    const a = approvals.get(l.approvalId!);
+    if (a && await canDecideApproval(prisma, u, a)) data.push(l);
+  }
+  res.json({ data });
+}));
 
 timeRouter.get('/time/leave/balances', route(async (req, res) => {
   const u = currentUser(req);

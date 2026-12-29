@@ -6,7 +6,7 @@
  * same transaction as the final decision, so an approval and its effect can
  * never get out of step.
  */
-import { DEFAULT_POLICIES, ApprovalType, StageDef, decide, Decision, APPROVAL_TYPES } from '@dulan/domain';
+import { DEFAULT_POLICIES, ApprovalType, StageDef, decide, Decision, APPROVAL_TYPES, canAccessRecord } from '@dulan/domain';
 import { prisma, Tx, notFound, forbidden, badRequest } from '../../lib/core.js';
 import { audit, notify, usersWithRole } from '../../lib/services.js';
 import type { AuthUser } from '../../middleware/auth.js';
@@ -79,6 +79,31 @@ async function notifyStage(tx: Tx, requestId: number, stage: number) {
   await notify({ userIds, type: 'approval.pending', title: `Approval needed: ${APPROVAL_TYPES[req.type as ApprovalType] ?? req.type}`, body: req.title, entityType: 'approval', entityId: req.id, link: `/approvals/${req.id}`, dedupeKey: `approval-${req.id}-stage-${stage}` }, tx);
 }
 
+interface ReviewableRequest { type: string; entityId: number; status: string; currentStage: number; requestedById: number; steps: { stage: number; decision: string; assigneeId: number | null; roleKey: string | null }[] }
+
+/**
+ * Holders of `leave.approve` (HR, operations, department managers) may decide the manager stage of a
+ * leave request for employees in their scope, even when it is assigned to somebody else. Stages an
+ * administrator gave to a specific role or user stay with that reviewer.
+ */
+async function isLeaveReviewer(tx: Tx, u: AuthUser, req: ReviewableRequest): Promise<boolean> {
+  if (req.type !== 'leave' || u.kind === 'CLIENT') return false;
+  const stage = (await policyStages(tx, 'leave')).filter((s) => !s.useClient)[req.currentStage - 1];
+  if (!stage?.useManager) return false;
+  const lr = await tx.leaveRequest.findUnique({ where: { id: req.entityId }, select: { employee: { select: { userId: true, departmentId: true } } } });
+  return !!lr && canAccessRecord(u, 'leave.approve', { ownerIds: [lr.employee.userId], departmentId: lr.employee.departmentId, teamUserIds: u.teamUserIds });
+}
+
+/** Whether the user can decide the current stage now (same rules as decideApproval). */
+export async function canDecideApproval(tx: Tx, u: AuthUser, req: ReviewableRequest): Promise<boolean> {
+  if (req.status !== 'PENDING') return false;
+  const current = req.steps.filter((s) => s.stage === req.currentStage && s.decision === 'PENDING');
+  if (!current.length) return false;
+  if (u.isAdmin && u.kind !== 'CLIENT') return true;
+  if (req.requestedById === u.id) return false;
+  return current.some((s) => s.assigneeId === u.id || (u.kind !== 'CLIENT' && !s.assigneeId && s.roleKey === u.roleKey)) || isLeaveReviewer(tx, u, req);
+}
+
 export async function decideApproval(requestId: number, actor: AuthUser, decision: Decision, comment?: string) {
   return prisma.$transaction(async (tx) => {
     const req = await tx.approvalRequest.findUnique({ where: { id: requestId }, include: { steps: true } });
@@ -86,13 +111,14 @@ export async function decideApproval(requestId: number, actor: AuthUser, decisio
     // Client users may only act on client steps of their own client's items.
     const current = req.steps.filter((s) => s.stage === req.currentStage);
     if (actor.kind === 'CLIENT' && !current.some((s) => s.isClient && s.assigneeId === actor.id)) throw forbidden();
+    const isReviewer = await isLeaveReviewer(tx, actor, req);
     const state = decide(
       { status: req.status as 'PENDING', currentStage: req.currentStage, totalStages: req.totalStages, requestedById: req.requestedById, steps: req.steps.map((s) => ({ stage: s.stage, assigneeId: s.assigneeId, roleKey: s.roleKey, decision: s.decision as 'PENDING' })) },
-      { id: actor.id, roleKeys: [actor.roleKey], isAdmin: actor.isAdmin && actor.kind !== 'CLIENT' },
+      { id: actor.id, roleKeys: [actor.roleKey], isAdmin: actor.isAdmin && actor.kind !== 'CLIENT', isReviewer },
       decision, comment,
     );
     // Record the decision on the actor's step (or the first pending step of the stage for role-based steps).
-    const step = current.find((s) => s.decision === 'PENDING' && s.assigneeId === actor.id) ?? current.find((s) => s.decision === 'PENDING' && (!s.assigneeId || actor.isAdmin))!;
+    const step = current.find((s) => s.decision === 'PENDING' && s.assigneeId === actor.id) ?? current.find((s) => s.decision === 'PENDING' && (!s.assigneeId || actor.isAdmin || isReviewer))!;
     await tx.approvalStep.update({ where: { id: step.id }, data: { decision, comment, decidedById: actor.id, decidedAt: new Date() } });
     // Other parallel steps of the same stage are closed with the same outcome.
     await tx.approvalStep.updateMany({ where: { requestId, stage: req.currentStage, decision: 'PENDING', id: { not: step.id } }, data: { decision: decision === 'APPROVED' ? 'APPROVED' : 'CANCELLED', comment: `Closed by ${actor.name}'s decision` } });

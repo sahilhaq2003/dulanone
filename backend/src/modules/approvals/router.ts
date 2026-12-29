@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { APPROVAL_TYPES } from '@dulan/domain';
 import { prisma, route, intParam, notFound, forbidden, paged, pageQuery } from '../../lib/core.js';
 import { currentUser, requirePermission } from '../../middleware/auth.js';
-import { decideApproval, inboxWhere, createApproval } from './service.js';
+import { decideApproval, canDecideApproval, inboxWhere, createApproval } from './service.js';
 
 export const approvalsRouter = Router();
 approvalsRouter.use(requirePermission('approvals.view', 'portal.access'));
@@ -33,12 +33,13 @@ approvalsRouter.get('/:id', route(async (req, res) => {
   const r = await prisma.approvalRequest.findUnique({ where: { id: intParam(req.params.id) }, include });
   if (!r) throw notFound();
   const involved = r.requestedById === u.id || r.steps.some((s) => s.assigneeId === u.id || s.decidedById === u.id || (!s.assigneeId && s.roleKey === u.roleKey)) || (u.isAdmin && u.kind !== 'CLIENT');
-  if (!involved) throw forbidden();
+  const canDecide = await canDecideApproval(prisma, u, r);
+  if (!involved && !canDecide) throw forbidden();
   const [comments, files] = await Promise.all([
     prisma.comment.findMany({ where: { entityType: 'approval', entityId: r.id, deletedAt: null, ...(u.kind === 'CLIENT' ? { isInternal: false } : {}) }, include: { user: { select: { id: true, name: true } } }, orderBy: { createdAt: 'asc' } }),
     prisma.fileObject.findMany({ where: { entityType: 'approval', entityId: r.id, deletedAt: null }, select: { id: true, filename: true, mime: true, sizeBytes: true, createdAt: true } }),
   ]);
-  res.json({ data: { ...r, comments, files } });
+  res.json({ data: { ...r, canDecide, comments, files } });
 }));
 
 approvalsRouter.post('/:id/decision', route(async (req, res) => {

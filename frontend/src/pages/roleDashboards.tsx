@@ -356,7 +356,7 @@ export function HrDashboard() {
       <QuickActions actions={actions} />
       <Shell q={q}>{(d) => {
         const alerts: Alert[] = [];
-        if (d.pendingLeaveCount) alerts.push({ text: `${plural(d.pendingLeaveCount, 'leave request')} to review`, to: '/approvals', tone: 'warning' });
+        if (d.pendingLeaveCount) alerts.push({ text: `${plural(d.pendingLeaveCount, 'leave request')} to review`, to: '/time/leave', tone: 'warning' });
         if (d.probation.length) alerts.push({ text: `${plural(d.probation.length, 'probation')} ending within 30 days`, to: '/r/employees', tone: 'warning' });
         if (d.timesheetsToApprove) alerts.push({ text: `${plural(d.timesheetsToApprove, 'timesheet')} to approve`, to: '/time/timesheets', tone: 'warning' });
         const absentOrUnknown = Math.max(d.headcount - d.clockedInToday - d.onLeaveToday.length, 0);
@@ -366,13 +366,13 @@ export function HrDashboard() {
             <Kpi icon={<Users />} label="Headcount" value={d.headcount} hint={`${d.byDepartment.length} departments`} onClick={() => nav('/r/employees')} />
             <Kpi icon={<Fingerprint />} label="Clocked in today" value={d.clockedInToday} tone="success" hint={`${absentOrUnknown} not clocked in`} onClick={() => nav('/time/attendance')} />
             <Kpi icon={<Plane />} label="On leave today" value={d.onLeaveToday.length} hint="Approved leave" />
-            <Kpi icon={<CheckSquare />} label="Leave to approve" value={d.pendingLeaveCount} tone={d.pendingLeaveCount ? 'warning' : undefined} onClick={() => nav('/approvals')} />
+            <Kpi icon={<CheckSquare />} label="Leave to approve" value={d.pendingLeaveCount} tone={d.pendingLeaveCount ? 'warning' : undefined} onClick={() => nav('/time/leave')} />
           </KpiGrid>
           <div className="grid gap-4 lg:grid-cols-2">
             <Card title="Team by department" actions={<ViewAll to="/r/departments" label="Departments" />}>
               {!d.byDepartment.length ? <EmptyState title="No employees yet" /> : <ResponsiveContainer width="100%" height={Math.max(160, d.byDepartment.length * 32)}><BarChart data={d.byDepartment} layout="vertical"><XAxis type="number" allowDecimals={false} {...axis} /><YAxis type="category" dataKey="department" width={130} {...axis} /><Tooltip formatter={(v: number) => [v, 'People']} cursor={{ fill: 'rgb(var(--muted))' }} /><Bar dataKey="count" fill="rgb(var(--accent))" radius={[0, 3, 3, 0]} /></BarChart></ResponsiveContainer>}
             </Card>
-            <Card title="Leave requests waiting" description="Earliest start date first" actions={<ViewAll to="/approvals" />}>
+            <Card title="Leave requests waiting" description="Earliest start date first" actions={<ViewAll to="/time/leave" />}>
               {!d.pendingLeave.length ? <Empty ok title="No leave requests waiting" /> : <ul className="divide-y divide-border">{d.pendingLeave.map((l: any) => <ListRow key={l.id} to={l.approvalId ? `/approvals/${l.approvalId}` : '/approvals'} title={l.employee.name} sub={`${l.leaveType.name} · ${Number(l.days)} day(s)`} right={<span className="text-subtle">{fmtDate(l.startDate)} – {fmtDate(l.endDate)}</span>} />)}</ul>}
             </Card>
             <Card title="Away today">

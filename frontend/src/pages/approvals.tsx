@@ -46,10 +46,10 @@ export function ApprovalDetail() {
   if (q.isError) return <ErrorState error={q.error} />;
   const r = q.data!.data;
   const current = r.steps.filter((s: any) => s.stage === r.currentStage && s.decision === 'PENDING');
-  const canAct = r.status === 'PENDING' && r.requestedById !== me?.id && current.some((s: any) => s.assigneeId === me?.id || (!s.assigneeId && (s.roleKey === me?.role || me?.isAdmin)));
+  const canAct = r.status === 'PENDING' && r.requestedById !== me?.id && current.some((s: any) => s.assigneeId === me?.id || (!s.assigneeId && (s.roleKey === me?.role || me?.isAdmin))) || (r.type === 'leave' && r.canDecide);
   async function decide(decision: string) {
     setBusy(decision);
-    try { await post(`/approvals/${id}/decision`, { decision, comment: comment || undefined }); toast.success('Decision recorded'); qc.invalidateQueries({ queryKey: ['approval', id] }); qc.invalidateQueries({ queryKey: ['approvals'] }); }
+    try { await post(`/approvals/${id}/decision`, { decision, comment: comment || undefined }); toast.success('Decision recorded'); qc.invalidateQueries({ queryKey: ['approval', id] }); qc.invalidateQueries({ queryKey: ['approvals'] }); if (r.type === 'leave') { qc.invalidateQueries({ queryKey: ['leave-to-review'] }); qc.invalidateQueries({ queryKey: ['leave-balances'] }); qc.invalidateQueries({ queryKey: ['r', 'leave-requests'] }); } }
     catch (e) { toast.error((e as Error).message); } finally { setBusy(''); }
   }
   return (

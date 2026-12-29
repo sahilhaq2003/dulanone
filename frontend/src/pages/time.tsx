@@ -6,7 +6,7 @@ import { Play, Pause, Square, Coffee, LogIn, LogOut } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { get, post, del } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { Badge, Button, Card, DataTable, EmptyState, Field, Input, Kpi, Modal, PageHeader, Select, Skeleton, statusTone } from '@/components/ui';
+import { Badge, Button, Card, Confirm, DataTable, EmptyState, Field, Input, Kpi, Modal, PageHeader, Select, Skeleton, statusTone } from '@/components/ui';
 import { RefSelect } from '@/modules/resources/ResourceForm';
 import { ResourceListPage } from '@/modules/resources/ResourcePages';
 import { CUSTOM_CREATE } from '@/modules/resources/customCreate';
@@ -260,6 +260,46 @@ export function AttendancePage() {
   );
 }
 
+/** Pending leave the user may decide, with Accept / Reject. Hidden when there is nothing to review. */
+function LeaveToReview() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['leave-to-review'], queryFn: () => get<{ data: any[] }>('/time/leave/to-review') });
+  const [busy, setBusy] = useState<number | null>(null);
+  const [rejecting, setRejecting] = useState<any>(null);
+  const rows = q.data?.data ?? [];
+  async function decide(l: any, decision: 'APPROVED' | 'REJECTED', comment?: string) {
+    await post(`/approvals/${l.approvalId}/decision`, { decision, comment });
+    toast.success(decision === 'APPROVED' ? 'Leave accepted' : 'Leave rejected');
+    for (const queryKey of [['leave-to-review'], ['leave-balances'], ['r', 'leave-requests'], ['approvals'], ['approval', String(l.approvalId)]]) qc.invalidateQueries({ queryKey });
+  }
+  async function accept(l: any) {
+    setBusy(l.id);
+    try { await decide(l, 'APPROVED'); } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
+  }
+  if (q.isError) return <Card title="Leave requests to review"><p role="alert" className="text-sm text-danger">{(q.error as Error).message}</p></Card>;
+  if (!rows.length) return null;
+  return (
+    <Card title="Leave requests to review" description="Earliest start date first">
+      <ul className="divide-y divide-border">
+        {rows.map((l) => (
+          <li key={l.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div className="min-w-0 text-sm">
+              <Link to={`/approvals/${l.approvalId}`} className="font-medium hover:underline">{l.employee.name}</Link>
+              <p className="text-xs text-subtle">{l.leaveType.name} · {fmtDate(l.startDate)} – {fmtDate(l.endDate)} · {Number(l.days)} day(s)</p>
+              {l.reason && <p className="mt-1 whitespace-pre-line">{l.reason}</p>}
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" loading={busy === l.id} disabled={busy !== null} onClick={() => accept(l)}>Accept</Button>
+              <Button size="sm" variant="danger" disabled={busy !== null} onClick={() => setRejecting(l)}>Reject</Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <Confirm key={rejecting?.id ?? 'none'} open={!!rejecting} onOpenChange={(o) => !o && setRejecting(null)} danger requireReason confirmLabel="Reject leave" title="Reject this leave request?" body={rejecting ? `${rejecting.employee.name} will be told, with your reason.` : ''} onConfirm={(reason) => decide(rejecting, 'REJECTED', reason)} />
+    </Card>
+  );
+}
+
 export function LeavePage() {
   const [sp] = useSearchParams();
   const qc = useQueryClient();
@@ -270,8 +310,9 @@ export function LeavePage() {
     <div className="space-y-4">
       <PageHeader title="Leave" actions={<Button onClick={() => setOpen(true)}>Request leave</Button>} />
       <div className="grid gap-3 sm:grid-cols-4">{balances.data?.data.map((b) => <Kpi key={b.leaveTypeId} label={b.name} value={b.entitlement ? `${b.remaining} / ${b.entitlement}` : `${b.used} used`} hint={b.entitlement ? 'remaining / entitlement' : 'Entitlement not configured'} />)}</div>
+      <LeaveToReview />
       <ResourceListPage resourceKey="leave-requests" embedded />
-      <Modal open={open} onOpenChange={setOpen} title="Request leave"><Create onDone={() => { setOpen(false); qc.invalidateQueries({ queryKey: ['r', 'leave-requests'] }); }} /></Modal>
+      <Modal open={open} onOpenChange={setOpen} title="Request leave"><Create onDone={() => { setOpen(false); qc.invalidateQueries({ queryKey: ['r', 'leave-requests'] }); qc.invalidateQueries({ queryKey: ['leave-to-review'] }); }} /></Modal>
     </div>
   );
 }

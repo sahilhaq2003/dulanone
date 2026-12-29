@@ -178,6 +178,8 @@ test('approvals: multi-stage progression, no self-approval, reasons required', (
   const base = { status: 'PENDING' as const, currentStage: 1, totalStages: 2, requestedById: 10, steps: [{ stage: 1, assigneeId: 20, roleKey: null, decision: 'PENDING' as const }, { stage: 2, assigneeId: null, roleKey: 'finance_officer', decision: 'PENDING' as const }] };
   assert.throws(() => decide(base, { id: 10, roleKeys: [] }, 'APPROVED'), /own request/);
   assert.throws(() => decide(base, { id: 21, roleKeys: [] }, 'APPROVED'), ApprovalError);
+  assert.equal(decide(base, { id: 21, roleKeys: [], isReviewer: true }, 'APPROVED').currentStage, 2);
+  assert.throws(() => decide(base, { id: 10, roleKeys: [], isReviewer: true }, 'APPROVED'), /own request/);
   const s1 = decide(base, { id: 20, roleKeys: [] }, 'APPROVED');
   assert.equal(s1.currentStage, 2);
   assert.equal(s1.status, 'PENDING');

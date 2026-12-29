@@ -43,13 +43,13 @@ export const DEFAULT_POLICIES: Record<ApprovalType, StageDef[]> = {
  * Approval advances to the next stage or completes the request.
  * Requesters can never approve their own request.
  */
-export function decide(state: RequestState, actor: { id: number; roleKeys: string[]; isAdmin?: boolean }, decision: Decision, comment?: string): RequestState {
+export function decide(state: RequestState, actor: { id: number; roleKeys: string[]; isAdmin?: boolean; /** Holds a permission that makes them a reviewer of this request (e.g. leave.approve). */ isReviewer?: boolean }, decision: Decision, comment?: string): RequestState {
   if (state.status !== 'PENDING') throw new ApprovalError('This request is no longer pending.');
   if (actor.id === state.requestedById && !actor.isAdmin) throw new ApprovalError('You cannot approve your own request.');
   if (decision !== 'APPROVED' && !comment?.trim()) throw new ApprovalError('Give a reason when rejecting or requesting changes.');
   const step = state.steps.find((s) => s.stage === state.currentStage && s.decision === 'PENDING');
   if (!step) throw new ApprovalError('No pending step at the current stage.');
-  const allowed = actor.isAdmin || step.assigneeId === actor.id || (step.roleKey != null && actor.roleKeys.includes(step.roleKey));
+  const allowed = actor.isAdmin || actor.isReviewer || step.assigneeId === actor.id || (step.roleKey != null && actor.roleKeys.includes(step.roleKey));
   if (!allowed) throw new ApprovalError('You are not a reviewer for this stage.');
   const steps = state.steps.map((s) => (s === step ? { ...s, decision } : s));
   if (decision !== 'APPROVED') return { ...state, steps, status: decision };
