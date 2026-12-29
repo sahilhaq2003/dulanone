@@ -12,7 +12,7 @@
 import PDFDocument from 'pdfkit';
 import {
   DEFAULT_INVOICE_TEMPLATE, SAMPLE_INVOICE_CONTEXT, PAGE, InvoiceTemplate, InvoiceRenderContext, TemplateBlock, ItemsBlock, TotalsBlock, TextBlock, invoiceTemplateSchema,
-  LayoutMeasurer, PlacedBlock, layoutInvoice, upgradeInvoiceTemplate, itemsColumns, itemsRowMinHeight, totalsRows, totalsRowHeight, ITEMS_CELL_PAD,
+  LayoutMeasurer, PlacedBlock, layoutInvoice, upgradeInvoiceTemplate, itemsColumns, itemsRowMinHeight, itemsRowPadding, totalsRows, totalsRowHeight, ITEMS_CELL_PAD,
 } from '@dulan/domain';
 import { prisma, notFound, logger } from '../../lib/core.js';
 import { getSetting } from '../../lib/services.js';
@@ -94,12 +94,20 @@ export async function buildInvoiceContext(inv: any): Promise<InvoiceRenderContex
       'invoice.totalLkr': currency !== 'LKR' ? `LKR ${fmt(Number(inv.originalAmount ?? 0) * fx)}` : '',
       'invoice.subtotal': fmt(inv.subtotal), 'invoice.discount': discount ? fmt(discount) : '', 'invoice.tax': tax ? fmt(tax) : '',
       'invoice.total': fmt(inv.total), 'invoice.paid': fmt(inv.paid), 'invoice.balance': fmt(inv.balance),
+      ...amountHeading(inv),
       'bank.beneficiary': pick(bankSnap.beneficiary, await s('invoice.bank.beneficiary')), 'bank.name': pick(bankSnap.bank, await s('invoice.bank.name')),
       'bank.branch': pick(bankSnap.branch, await s('invoice.bank.branch')), 'bank.account': pick(bankSnap.account, await s('invoice.bank.account')), 'bank.swift': pick(bankSnap.swift, await s('invoice.bank.swift')),
     },
     items: (inv.items ?? []).map((it: any) => ({ description: str(it.description), quantity: String(Number(it.quantity ?? 0)), unitPrice: fmt(it.unitPrice), amount: fmt(it.lineTotal) })),
     totals: { subtotal: fmt(inv.subtotal), discount: discount ? fmt(discount) : null, tax: tax ? fmt(tax) : null, total: fmt(inv.total), paid: fmt(inv.paid), balance: fmt(inv.balance) },
   };
+}
+
+/** The headline amount: what is still to pay, or the total once nothing is. */
+function amountHeading(inv: any): Record<string, string> {
+  if (inv.status === 'VOID') return { 'invoice.amountLabel': 'VOID - NO PAYMENT DUE', 'invoice.amountDue': '' };
+  if (inv.status === 'PAID') return { 'invoice.amountLabel': 'PAID IN FULL', 'invoice.amountDue': fmt(inv.total) };
+  return { 'invoice.amountLabel': 'AMOUNT DUE', 'invoice.amountDue': fmt(inv.balance) };
 }
 
 function invoiceTitle(inv: any): string {
@@ -135,7 +143,7 @@ function pdfMeasurer(doc: Doc, t: InvoiceTemplate): LayoutMeasurer {
       const cols = itemsColumns(b);
       doc.font(fontFor(t)).fontSize(b.fontSize);
       const descH = doc.heightOfString(it.description || ' ', { width: cols[0]!.w - ITEMS_CELL_PAD * 2 });
-      return Math.max(itemsRowMinHeight(b), descH + 10);
+      return Math.max(itemsRowMinHeight(b), descH + itemsRowPadding(b) * 2);
     },
   };
 }
@@ -195,7 +203,7 @@ function drawTotals(doc: Doc, t: InvoiceTemplate, b: TotalsBlock, y: number, ctx
     if (r.highlight) doc.rect(b.x, y + 1, b.w, rh - 2).fill(b.accent);
     const color = r.highlight ? '#ffffff' : b.color;
     doc.font(fontFor(t, r.strong)).fontSize(b.fontSize).fillColor(color);
-    const ty = y + (rh - doc.currentLineHeight(true)) / 2;
+    const ty = y + (rh - doc.currentLineHeight(true)) / 2 + 1; // capitals and digits sit high in the line box
     doc.text(r.label, b.x + 6, ty, { width: labelW - 6, align: 'right', lineBreak: false });
     doc.text(r.value, b.x + labelW, ty, { width: b.w - labelW - 6, align: 'right', lineBreak: false });
     y += rh;
@@ -209,15 +217,15 @@ function drawItemsPart(doc: Doc, t: InvoiceTemplate, p: Extract<PlacedBlock, { k
   if (p.kind === 'header') {
     doc.rect(b.x, p.y, b.w, p.h).fill(b.headerBg);
     doc.font(fontFor(t, true)).fontSize(b.fontSize).fillColor(b.headerColor);
-    const ty = p.y + (p.h - doc.currentLineHeight(true)) / 2;
+    const ty = p.y + (p.h - doc.currentLineHeight(true)) / 2 + 1;
     for (const c of cols) doc.text(c.key === 'amount' ? `${b.labels.amount} (${ctx.currency})` : b.labels[c.key], b.x + c.x + pad, ty, { width: c.w - pad * 2, align: c.align, lineBreak: false });
     return;
   }
-  if (p.kind === 'empty') { doc.font(fontFor(t, false, true)).fontSize(b.fontSize).fillColor(b.textColor).text('No items', b.x + pad, p.y + 5, { lineBreak: false }); return; }
+  if (p.kind === 'empty') { doc.font(fontFor(t, false, true)).fontSize(b.fontSize).fillColor(b.textColor).text('No items', b.x + pad, p.y + itemsRowPadding(b), { lineBreak: false }); return; }
   const it = ctx.items[p.index]!;
   if (b.stripe && p.index % 2 === 1) doc.rect(b.x, p.y, b.w, p.h).fill(b.stripe);
   doc.fillColor(b.textColor).font(fontFor(t)).fontSize(b.fontSize);
-  for (const c of cols) doc.text(it[c.key], b.x + c.x + pad, p.y + 5, { width: c.w - pad * 2, align: c.align, height: p.h });
+  for (const c of cols) doc.text(it[c.key], b.x + c.x + pad, p.y + itemsRowPadding(b), { width: c.w - pad * 2, align: c.align, height: p.h });
   doc.save().moveTo(b.x, p.y + p.h).lineTo(b.x + b.w, p.y + p.h).lineWidth(0.5).strokeColor(b.borderColor).stroke().restore();
 }
 

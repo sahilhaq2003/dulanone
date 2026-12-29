@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_INVOICE_TEMPLATE, SAMPLE_INVOICE_CONTEXT, APPROX_MEASURER, layoutInvoice, wrapText, invoiceTemplateSchema, PAGE, fillTemplateText, invoiceAllocationPosting, upgradeInvoiceTemplate,
+  CLASSIC_INVOICE_TEMPLATE, DEFAULT_INVOICE_TEMPLATE, SAMPLE_INVOICE_CONTEXT, APPROX_MEASURER, layoutInvoice, wrapText, invoiceTemplateSchema, PAGE, fillTemplateText, invoiceAllocationPosting, upgradeInvoiceTemplate,
   type InvoiceRenderContext, type PlacedBlock,
 } from '../src/index.js';
 
@@ -41,14 +41,14 @@ test('wrapText: paragraphs, wrapping and long words', () => {
 });
 
 test('layout: short payment terms keep the designed positions', () => {
-  const l = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, SAMPLE_INVOICE_CONTEXT, APPROX_MEASURER);
+  const l = layoutInvoice(CLASSIC_INVOICE_TEMPLATE, SAMPLE_INVOICE_CONTEXT, APPROX_MEASURER);
   assert.equal(l.pages, 1);
   assertNoOverlap(l);
 });
 
 test('layout: long payment terms push bank details down instead of overlapping', () => {
   const terms = Array.from({ length: 6 }, (_, i) => `Paragraph ${i + 1}: payment is due within 14 days of the invoice date; late payments attract interest at 2% per month.`).join('\n');
-  const l = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctxWith({ 'invoice.paymentTerms': terms }), APPROX_MEASURER);
+  const l = layoutInvoice(CLASSIC_INVOICE_TEMPLATE, ctxWith({ 'invoice.paymentTerms': terms }), APPROX_MEASURER);
   const t = first(l, 'terms'), bank = first(l, 'bankLabel');
   assert.ok(t.h > 30, 'terms box grew');
   assert.ok(bank.page > t.page || bank.y >= t.y + t.h, 'bank details start below the terms');
@@ -58,7 +58,7 @@ test('layout: long payment terms push bank details down instead of overlapping',
 test('layout: many lines and very long terms flow onto more pages, footer stays pinned', () => {
   const items = Array.from({ length: 60 }, (_, i) => ({ description: `Line ${i + 1}`, quantity: '1', unitPrice: '1,000.00', amount: '1,000.00' }));
   const terms = 'Long terms. '.repeat(600);
-  const l = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctxWith({ 'invoice.paymentTerms': terms }, items), APPROX_MEASURER);
+  const l = layoutInvoice(CLASSIC_INVOICE_TEMPLATE, ctxWith({ 'invoice.paymentTerms': terms }, items), APPROX_MEASURER);
   assert.ok(l.pages >= 3);
   assert.equal(segs(l, 'items').filter((p) => p.kind === 'header').length >= 2, true, 'header repeated');
   assert.ok(segs(l, 'terms').length >= 2, 'terms split across pages');
@@ -72,7 +72,7 @@ test('layout: many lines and very long terms flow onto more pages, footer stays 
 
 test('layout: a multi-line client address pushes the items table down', () => {
   const addr = '12th Floor, Example Towers\n45 Galle Road\nColombo 03\nWestern Province\nSri Lanka';
-  const l = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctxWith({ 'client.address': addr, 'client.name': 'Michmerli Pharma Ceylon Holdings Private Limited' }), APPROX_MEASURER);
+  const l = layoutInvoice(CLASSIC_INVOICE_TEMPLATE, ctxWith({ 'client.address': addr, 'client.name': 'Michmerli Pharma Ceylon Holdings Private Limited' }), APPROX_MEASURER);
   const bill = first(l, 'billTo'), header = first(l, 'items');
   assert.ok(header.y >= bill.y + bill.h, 'table starts below the client block');
   assertNoOverlap(l);
@@ -84,14 +84,14 @@ test('posting: each line credits its own account; ad funds go to a liability', (
 });
 
 test('layout: fixed blocks stay put; old templates still validate', () => {
-  const t = invoiceTemplateSchema.parse({ ...DEFAULT_INVOICE_TEMPLATE, blocks: DEFAULT_INVOICE_TEMPLATE.blocks.map((b) => (b.id === 'period' ? { ...b, fixed: true } : b)) });
+  const t = invoiceTemplateSchema.parse({ ...CLASSIC_INVOICE_TEMPLATE, blocks: CLASSIC_INVOICE_TEMPLATE.blocks.map((b) => (b.id === 'period' ? { ...b, fixed: true } : b)) });
   const l = layoutInvoice(t, ctxWith({ 'invoice.number': 'X', 'client.address': 'a\nb\nc\nd\ne\nf' }), APPROX_MEASURER);
   assert.equal(first(l, 'period').y, 174);
 });
 
 test('layout: headings of empty sections are hidden and take no room; sections follow the totals closely', () => {
-  const withTerms = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, SAMPLE_INVOICE_CONTEXT, APPROX_MEASURER);
-  const none = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctxWith({ 'invoice.paymentTerms': '' }), APPROX_MEASURER);
+  const withTerms = layoutInvoice(CLASSIC_INVOICE_TEMPLATE, SAMPLE_INVOICE_CONTEXT, APPROX_MEASURER);
+  const none = layoutInvoice(CLASSIC_INVOICE_TEMPLATE, ctxWith({ 'invoice.paymentTerms': '' }), APPROX_MEASURER);
   assert.equal(segs(none, 'termsLabel').length, 0);
   assert.ok(first(none, 'bankLabel').y < first(withTerms, 'bankLabel').y);
   const totals = first(withTerms, 'totals'), label = first(withTerms, 'termsLabel');
@@ -100,8 +100,8 @@ test('layout: headings of empty sections are hidden and take no room; sections f
 });
 
 test('saved templates: untouched old default texts are upgraded, custom texts are kept', () => {
-  const old = { ...DEFAULT_INVOICE_TEMPLATE, blocks: DEFAULT_INVOICE_TEMPLATE.blocks.map((b) => (b.id === 'billTo' ? { ...b, text: '{{client.name}}\n{{client.address}}\nTIN {{client.tin}}' } : b.id === 'termsLabel' ? { ...b, showIf: undefined } : b.id === 'bank' ? { ...b, text: 'My bank {{bank.account}}' } : b)) };
-  const up = upgradeInvoiceTemplate(old as typeof DEFAULT_INVOICE_TEMPLATE);
+  const old = { ...CLASSIC_INVOICE_TEMPLATE, blocks: CLASSIC_INVOICE_TEMPLATE.blocks.map((b) => (b.id === 'billTo' ? { ...b, text: '{{client.name}}\n{{client.address}}\nTIN {{client.tin}}' } : b.id === 'termsLabel' ? { ...b, showIf: undefined } : b.id === 'bank' ? { ...b, text: 'My bank {{bank.account}}' } : b)) };
+  const up = upgradeInvoiceTemplate(old as typeof CLASSIC_INVOICE_TEMPLATE);
   const get = (id: string) => up.blocks.find((b) => b.id === id) as { text: string; showIf?: string };
   assert.match(get('billTo').text, /client\.contactName/);
   assert.equal(get('termsLabel').showIf, 'invoice.paymentTerms');
@@ -109,10 +109,43 @@ test('saved templates: untouched old default texts are upgraded, custom texts ar
 });
 
 test('bank heading shows when any bank detail is set, even without an account number', () => {
-  const l = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctxWith({ 'bank.account': '' }), APPROX_MEASURER);
+  const l = layoutInvoice(CLASSIC_INVOICE_TEMPLATE, ctxWith({ 'bank.account': '' }), APPROX_MEASURER);
   assert.equal(segs(l, 'bankLabel').length, 1);
-  const none = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctxWith({ 'bank.account': '', 'bank.name': '', 'bank.branch': '', 'bank.beneficiary': '', 'bank.swift': '' }), APPROX_MEASURER);
+  const none = layoutInvoice(CLASSIC_INVOICE_TEMPLATE, ctxWith({ 'bank.account': '', 'bank.name': '', 'bank.branch': '', 'bank.beneficiary': '', 'bank.swift': '' }), APPROX_MEASURER);
   assert.equal(segs(none, 'bankLabel').length, 0);
-  const saved = { ...DEFAULT_INVOICE_TEMPLATE, blocks: DEFAULT_INVOICE_TEMPLATE.blocks.map((b) => (b.id === 'bankLabel' ? { ...b, showIf: 'bank.account' } : b)) };
+  const saved = { ...CLASSIC_INVOICE_TEMPLATE, blocks: CLASSIC_INVOICE_TEMPLATE.blocks.map((b) => (b.id === 'bankLabel' ? { ...b, showIf: 'bank.account' } : b)) };
   assert.equal((upgradeInvoiceTemplate(saved).blocks.find((b) => b.id === 'bankLabel') as { showIf?: string }).showIf, 'bank.*');
+});
+
+test('corporate design: valid, one page for a normal invoice, nothing overlaps with long or missing details', () => {
+  invoiceTemplateSchema.parse(DEFAULT_INVOICE_TEMPLATE);
+  const addr = '12th Floor, Example Towers\n45 Galle Road\nColombo 03\nWestern Province\nSri Lanka';
+  const empty = Object.fromEntries(Object.keys(SAMPLE_INVOICE_CONTEXT.fields).map((k) => [k, '']));
+  for (const ctx of [SAMPLE_INVOICE_CONTEXT, ctxWith({ 'client.address': addr, 'company.address': addr, 'client.name': 'Example Holdings Private Limited '.repeat(4), 'bank.beneficiary': 'Long beneficiary name '.repeat(5) }), ctxWith({ ...empty, 'invoice.amountDue': '0.00' })]) {
+    const l = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctx, APPROX_MEASURER);
+    assert.equal(l.pages, 1);
+    assertNoOverlap(l);
+    const bar = first(l, 'titleBar'), items = first(l, 'items');
+    for (const id of ['title', 'number', 'amountLabel', 'amountDue']) assert.ok(first(l, id).y >= bar.y && first(l, id).y + first(l, id).h <= bar.y + bar.h, `${id} stays inside the title bar`);
+    assert.ok(items.y >= first(l, 'billTo').y + first(l, 'billTo').h && items.y >= first(l, 'clientContact').y + first(l, 'clientContact').h);
+  }
+});
+
+test('corporate design: many lines continue on new pages above the footer', () => {
+  const items = Array.from({ length: 60 }, (_, i) => ({ description: `Line ${i + 1}`, quantity: '1', unitPrice: '1,000.00', amount: '1,000.00' }));
+  const l = layoutInvoice(DEFAULT_INVOICE_TEMPLATE, ctxWith({}, items), APPROX_MEASURER);
+  assert.ok(l.pages >= 2);
+  assert.equal(segs(l, 'items').filter((p) => p.kind === 'row').length, 60);
+  assertNoOverlap(l);
+  const footer = first(l, 'footerLine');
+  for (const p of l.placed) if (!p.block.pinned) assert.ok(p.y + p.h <= footer.y, `${p.block.id} runs into the footer`);
+});
+
+test('saved copies of the earlier built-in design get the new one and keep their logo; edited designs are kept', () => {
+  const logo = (id: number) => invoiceTemplateSchema.parse({ ...CLASSIC_INVOICE_TEMPLATE, blocks: CLASSIC_INVOICE_TEMPLATE.blocks.map((b) => (b.id === 'logo' ? { ...b, fileId: id } : b)) });
+  const up = upgradeInvoiceTemplate(logo(7));
+  assert.equal((up.blocks.find((b) => b.id === 'logo') as { fileId: number }).fileId, 7);
+  assert.ok(up.blocks.some((b) => b.id === 'titleBar'));
+  const edited = { ...logo(7), accent: '#ff0000' };
+  assert.deepEqual(upgradeInvoiceTemplate(edited), edited);
 });

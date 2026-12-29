@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import {
   PAGE, INVOICE_FIELDS, InvoiceTemplate, TemplateBlock, InvoiceRenderContext, ItemsBlock, TotalsBlock, TextBlock,
-  fillTemplateText, fieldHasValue, isBelowTable, itemsColumns, itemsHeaderHeight, itemsRowMinHeight, totalsRows, totalsRowHeight, ITEMS_CELL_PAD, TEMPLATE_FONTS,
+  fillTemplateText, fieldHasValue, isBelowTable, itemsColumns, itemsHeaderHeight, itemsRowMinHeight, itemsRowPadding, defaultTemplateWithLogo, templateLogo, totalsRows, totalsRowHeight, ITEMS_CELL_PAD, TEMPLATE_FONTS,
 } from '@dulan/domain';
 import { api, get, post, put, del } from '@/lib/api';
 import { Button, ErrorState, Skeleton, Select } from '@/components/ui';
@@ -100,7 +100,7 @@ function ItemsContent({ b, ctx }: { b: ItemsBlock; ctx: InvoiceRenderContext }) 
         {cols.map((c) => <div key={c.key} style={cell(c.align, c.w)}>{c.key === 'amount' ? `${b.labels.amount} (${ctx.currency})` : b.labels[c.key]}</div>)}
       </div>
       {rows.map((it, i) => (
-        <div key={i} style={{ display: 'flex', minHeight: itemsRowMinHeight(b), paddingTop: 5, paddingBottom: 4, boxSizing: 'border-box', borderBottom: `0.5px solid ${b.borderColor}`, background: b.stripe && i % 2 === 1 ? b.stripe : undefined, color: b.textColor }}>
+        <div key={i} style={{ display: 'flex', minHeight: itemsRowMinHeight(b), paddingTop: itemsRowPadding(b), paddingBottom: itemsRowPadding(b) - 1, boxSizing: 'border-box', borderBottom: `0.5px solid ${b.borderColor}`, background: b.stripe && i % 2 === 1 ? b.stripe : undefined, color: b.textColor }}>
           {cols.map((c) => <div key={c.key} style={{ ...cell(c.align, c.w), whiteSpace: 'pre-wrap' }}>{(it as Record<string, string>)[c.key]}</div>)}
         </div>
       ))}
@@ -421,7 +421,9 @@ function Editor({ initial, isDefault, defaults, ctx, invoices, invoiceQ, setInvo
   }
   async function resetToDefault() {
     if (!window.confirm('Replace the current design with the built-in default template? You can undo this until you save.')) return;
-    hist.set(() => clone(defaults));
+    // Keep the uploaded logo.
+    const logo = templateLogo(t);
+    hist.set(() => clone(logo ? defaultTemplateWithLogo(logo) : defaults));
     setSelected(null);
     toast.message('Default template loaded. Save to apply it.');
   }
@@ -710,6 +712,7 @@ function Props({ b, items, updateSel, onUpload, onDelete, onDuplicate, onReorder
         <Row label="Header text"><ColorInput value={b.headerColor} onChange={(v) => v && updateSel({ headerColor: v }, 'hc')} /></Row>
         <Row label="Row text"><ColorInput value={b.textColor} onChange={(v) => v && updateSel({ textColor: v }, 'tc')} /></Row>
         <Row label="Row lines"><ColorInput value={b.borderColor} onChange={(v) => v && updateSel({ borderColor: v }, 'bc')} /></Row>
+        <Row label="Row spacing"><Num value={itemsRowPadding(b)} min={2} max={20} onChange={(v) => updateSel({ rowPadding: v }, 'rp')} /></Row>
         <Row label="Stripes"><ColorInput value={b.stripe} allowNone onChange={(v) => updateSel({ stripe: v }, 'st')} /></Row>
         <Check checked={b.showQuantity} onChange={(v) => updateSel({ showQuantity: v })} label="Show quantity column" />
         <Check checked={b.showUnitPrice} onChange={(v) => updateSel({ showUnitPrice: v })} label="Show unit price column" />

@@ -47,6 +47,8 @@ export const lineBlockSchema = z.object({ ...base, type: z.literal('line'), colo
 export const itemsBlockSchema = z.object({
   ...base, type: z.literal('items'),
   fontSize: z.number().min(6).max(16),
+  /** Space above and below the text of each line (default 5). */
+  rowPadding: z.number().min(2).max(20).optional(),
   headerBg: color, headerColor: color, textColor: color, borderColor: color,
   stripe: color.nullable(),
   labels: z.object({ description: z.string().max(40), quantity: z.string().max(40), unitPrice: z.string().max(40), amount: z.string().max(40) }),
@@ -122,6 +124,8 @@ export const INVOICE_FIELDS: { key: string; label: string; group: string }[] = [
   { key: 'invoice.totalLkr', label: 'Total in LKR (foreign-currency invoices)', group: 'Amounts' },
   { key: 'invoice.paid', label: 'Paid', group: 'Amounts' },
   { key: 'invoice.balance', label: 'Balance due', group: 'Amounts' },
+  { key: 'invoice.amountLabel', label: 'Amount heading (AMOUNT DUE / PAID IN FULL)', group: 'Amounts' },
+  { key: 'invoice.amountDue', label: 'Amount for that heading', group: 'Amounts' },
   { key: 'bank.beneficiary', label: 'Beneficiary', group: 'Bank' },
   { key: 'bank.name', label: 'Bank', group: 'Bank' },
   { key: 'bank.branch', label: 'Branch', group: 'Bank' },
@@ -184,7 +188,8 @@ export function fieldHasValue(fields: Record<string, string>, key: string): bool
 /** A block is "below the table" (moves with it) if it starts under the table's designed bottom edge. */
 export const isBelowTable = (b: TemplateBlock, items: ItemsBlock) => b.type !== 'items' && b.y >= items.y + items.h - 0.5;
 
-export const DEFAULT_INVOICE_TEMPLATE: InvoiceTemplate = {
+/** The built-in design before the corporate one. Saved copies of it move to the new design (see upgradeInvoiceTemplate). */
+export const CLASSIC_INVOICE_TEMPLATE: InvoiceTemplate = {
   version: 1,
   font: 'Helvetica',
   accent: '#5369dc',
@@ -209,6 +214,52 @@ export const DEFAULT_INVOICE_TEMPLATE: InvoiceTemplate = {
   ],
 };
 
+const NAVY = '#12234a', BLUE = '#1d4ed8', INK = '#1c2b42', MUTED = '#5b6678', PANEL = '#f3f6fc';
+const metaPair = (id: string, name: string, x: number, label: string, field: string): TemplateBlock[] => [
+  { id: `${id}Label`, type: 'text', name: `${name} label`, x, y: 222, w: 122, h: 11, text: label, fontSize: 7, bold: true, color: MUTED, align: 'left', letterSpacing: 0.8, showIf: field },
+  { id, type: 'text', name, x, y: 235, w: 122, h: 13, text: `{{${field}}}`, fontSize: 9.5, bold: true, color: INK, align: 'left' },
+];
+
+/** The built-in corporate design: letterhead, title bar with the amount due, client, items, payment panel beside the totals. */
+export const DEFAULT_INVOICE_TEMPLATE: InvoiceTemplate = {
+  version: 1,
+  font: 'Helvetica',
+  accent: BLUE,
+  blocks: [
+    { id: 'band', type: 'rect', name: 'Header band', x: 0, y: 0, w: PAGE.width, h: 10, fill: NAVY, stroke: null, strokeWidth: 0, radius: 0 },
+    { id: 'bandAccent', type: 'rect', name: 'Header band accent', x: 0, y: 0, w: 150, h: 10, fill: BLUE, stroke: null, strokeWidth: 0, radius: 0 },
+    // On the right, so an invoice without a logo has no gap in its letterhead.
+    { id: 'logo', type: 'image', name: 'Company logo', x: 487.28, y: 32, w: 68, h: 68, fileId: null, fit: 'contain' },
+    { id: 'company', type: 'text', name: 'Company name', x: 40, y: 34, w: 420, h: 24, text: '{{company.name}}', fontSize: 20, bold: true, color: NAVY, align: 'left' },
+    { id: 'tagline', type: 'text', name: 'Tagline', x: 40, y: 59, w: 420, h: 12, text: '{{company.tagline}}', fontSize: 9, color: BLUE, align: 'left' },
+    { id: 'companyInfo', type: 'text', name: 'Company details', x: 40, y: 76, w: 420, h: 46, text: '{{company.address}}\n{{company.phone}}  |  {{company.email}}  |  {{company.website}}\nReg. No. {{company.registrationNo}}    TIN {{company.tin}}    VAT {{company.vat}}', fontSize: 8.5, color: MUTED, align: 'left' },
+    { id: 'titleBar', type: 'rect', name: 'Title bar', x: 40, y: 138, w: 515.28, h: 66, fill: NAVY, stroke: null, strokeWidth: 0, radius: 6 },
+    { id: 'title', type: 'text', name: 'Title', x: 58, y: 153, w: 270, h: 24, text: '{{invoice.title}}', fontSize: 20, bold: true, color: '#ffffff', align: 'left', letterSpacing: 1 },
+    { id: 'number', type: 'text', name: 'Invoice number', x: 58, y: 180, w: 270, h: 14, text: 'No. {{invoice.number}}', fontSize: 10, color: '#c7d3ee', align: 'left' },
+    { id: 'amountLabel', type: 'text', name: 'Amount due label', x: 337, y: 154, w: 200, h: 11, text: '{{invoice.amountLabel}}', fontSize: 8, bold: true, color: '#c7d3ee', align: 'right', letterSpacing: 0.8 },
+    { id: 'amountDue', type: 'text', name: 'Amount due', x: 337, y: 169, w: 200, h: 24, text: '{{invoice.currency}} {{invoice.amountDue}}', fontSize: 19, bold: true, color: '#ffffff', align: 'right', showIf: 'invoice.amountDue' },
+    ...metaPair('issued', 'Issue date', 40, 'ISSUE DATE', 'invoice.issueDate'),
+    ...metaPair('due', 'Due date', 171, 'DUE DATE', 'invoice.dueDate'),
+    ...metaPair('period', 'Service period', 302, 'SERVICE PERIOD', 'invoice.servicePeriod'),
+    ...metaPair('ref', 'Project reference', 433, 'REFERENCE', 'invoice.reference'),
+    { id: 'metaLine', type: 'line', name: 'Divider', x: 40, y: 257, w: 515.28, h: 1, color: '#dbe3f1', thickness: 0.75 },
+    { id: 'billToLabel', type: 'text', name: 'Bill to label', x: 40, y: 270, w: 200, h: 12, text: 'BILLED TO', fontSize: 8, bold: true, color: BLUE, align: 'left', letterSpacing: 1 },
+    { id: 'clientName', type: 'text', name: 'Client name', x: 40, y: 284, w: 515.28, h: 16, text: '{{client.name}}', fontSize: 13, bold: true, color: NAVY, align: 'left' },
+    { id: 'billTo', type: 'text', name: 'Client address', x: 40, y: 303, w: 250, h: 36, text: '{{client.address}}\nAttn: {{client.contactName}}, {{client.contactDesignation}}\nReg. No. {{client.registrationNo}}', fontSize: 9, color: INK, align: 'left' },
+    { id: 'clientContact', type: 'text', name: 'Client contact', x: 302, y: 303, w: 253.28, h: 36, text: 'Tel: {{client.phone}} / {{client.phone2}}\n{{client.email}}\nClient ref: {{client.reference}}\nTIN: {{client.tin}}  VAT: {{client.vat}}', fontSize: 9, color: INK, align: 'left' },
+    { id: 'items', type: 'items', name: 'Items table', x: 40, y: 356, w: 515.28, h: 110, fontSize: 9.5, rowPadding: 8, headerBg: NAVY, headerColor: '#ffffff', textColor: INK, borderColor: '#dbe3f1', stripe: '#f7f9fd', labels: { description: 'Description', quantity: 'Qty', unitPrice: 'Unit price', amount: 'Amount' }, showQuantity: true, showUnitPrice: true },
+    { id: 'totals', type: 'totals', name: 'Totals', x: 325, y: 482, w: 230.28, h: 100, fontSize: 10.5, color: INK, accent: BLUE, highlightBalance: true, labels: { subtotal: 'Subtotal', discount: 'Discount', tax: 'VAT', total: 'Total', paid: 'Paid', balance: 'Balance due' }, showPaid: true },
+    { id: 'bankLabel', type: 'text', name: 'Bank details label', x: 40, y: 482, w: 260, h: 14, text: 'HOW TO PAY', fontSize: 8, bold: true, color: BLUE, align: 'left', letterSpacing: 1, showIf: 'bank.*' },
+    { id: 'bank', type: 'text', name: 'Bank details', x: 40, y: 498, w: 260, h: 84, text: 'Account name: {{bank.beneficiary}}\nAccount no: {{bank.account}}\nBank: {{bank.name}}\nBranch: {{bank.branch}}\nSWIFT: {{bank.swift}}\nPayment reference: {{invoice.number}}', fontSize: 9, color: INK, align: 'left', background: PANEL, padding: 10, showIf: 'bank.*' },
+    { id: 'termsLabel', type: 'text', name: 'Payment terms label', x: 40, y: 600, w: 250, h: 14, text: 'PAYMENT TERMS', fontSize: 8, bold: true, color: BLUE, align: 'left', letterSpacing: 1, showIf: 'invoice.paymentTerms' },
+    { id: 'terms', type: 'text', name: 'Payment terms', x: 40, y: 615, w: 515.28, h: 24, text: '{{invoice.paymentTerms}}', fontSize: 9, color: INK, align: 'left', showIf: 'invoice.paymentTerms' },
+    { id: 'footerLine', type: 'line', name: 'Footer line', x: 40, y: 778, w: 515.28, h: 1, color: '#dbe3f1', thickness: 0.75, pinned: true },
+    { id: 'footer', type: 'text', name: 'Footer', x: 40, y: 787, w: 515.28, h: 13, text: '{{invoice.footer}}', fontSize: 10, bold: true, color: NAVY, align: 'center', pinned: true },
+    { id: 'footerContact', type: 'text', name: 'Footer contact', x: 40, y: 803, w: 515.28, h: 11, text: 'Questions about this invoice? {{company.phone}}  |  {{company.email}}', fontSize: 8, color: MUTED, align: 'center', pinned: true },
+    { id: 'footerBand', type: 'rect', name: 'Footer band', x: 0, y: 833.89, w: PAGE.width, h: 8, fill: NAVY, stroke: null, strokeWidth: 0, radius: 0, pinned: true },
+  ],
+};
+
 /** Sample data for the editor when no invoice exists yet. */
 export const SAMPLE_INVOICE_CONTEXT: InvoiceRenderContext = {
   currency: 'LKR',
@@ -220,6 +271,7 @@ export const SAMPLE_INVOICE_CONTEXT: InvoiceRenderContext = {
     'invoice.footer': 'Thank you for your business.', 'client.name': 'Sample Client (Pvt) Ltd', 'client.registrationNo': 'PV 00123456', 'client.address': '45 Lake Road\nKandy', 'client.contactName': 'Nimal Perera', 'client.contactDesignation': 'Finance Manager',
     'client.phone': '+94 81 222 3344', 'client.phone2': '', 'client.reference': 'DP-CL-2026-1001', 'client.tin': '', 'client.vat': '', 'client.email': 'finance@client.example',
     'invoice.subtotal': '150,000.00', 'invoice.discount': '', 'invoice.tax': '', 'invoice.total': '150,000.00', 'invoice.paid': '50,000.00', 'invoice.balance': '100,000.00',
+    'invoice.amountLabel': 'AMOUNT DUE', 'invoice.amountDue': '100,000.00',
     'bank.beneficiary': 'Your Company (Pvt) Ltd', 'bank.name': 'Commercial Bank', 'bank.branch': 'Colombo', 'bank.account': '1000 2345 6789', 'bank.swift': 'CCEYLKLX',
   },
   items: [
@@ -245,7 +297,8 @@ export function itemsColumns(b: ItemsBlock): { key: 'description' | 'quantity' |
 }
 export const ITEMS_CELL_PAD = 6;
 export const itemsHeaderHeight = (b: ItemsBlock) => b.fontSize + 12;
-export const itemsRowMinHeight = (b: ItemsBlock) => b.fontSize + 10;
+export const itemsRowPadding = (b: ItemsBlock) => b.rowPadding ?? 5;
+export const itemsRowMinHeight = (b: ItemsBlock) => b.fontSize + itemsRowPadding(b) * 2;
 export const totalsRowHeight = (b: TotalsBlock) => b.fontSize * 1.9;
 /** Visible totals rows (discount/tax only when non-zero), shared by canvas and PDF. */
 export function totalsRows(b: TotalsBlock, t: InvoiceRenderContext['totals'], currency: string) {
@@ -475,13 +528,33 @@ export const APPROX_MEASURER: LayoutMeasurer = {
 
 /** Texts of the earlier built-in template, upgraded in saved templates as long as the admin has not changed them. */
 const LEGACY_TEXT_UPGRADES: Record<string, string> = {
-  '{{client.name}}\n{{client.address}}\nTIN {{client.tin}}': DEFAULT_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'billTo')!.type === 'text' ? (DEFAULT_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'billTo') as TextBlock).text : '',
-  '{{company.tagline}}\n{{company.address}}\n{{company.phone}}  {{company.email}}\n{{company.website}}\nTIN {{company.tin}}\nVAT {{company.vat}}': (DEFAULT_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'companyInfo') as TextBlock).text,
+  '{{client.name}}\n{{client.address}}\nTIN {{client.tin}}': (CLASSIC_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'billTo') as TextBlock).text,
+  '{{company.tagline}}\n{{company.address}}\n{{company.phone}}  {{company.email}}\n{{company.website}}\nTIN {{company.tin}}\nVAT {{company.vat}}': (CLASSIC_INVOICE_TEMPLATE.blocks.find((b) => b.id === 'companyInfo') as TextBlock).text,
 };
 const LEGACY_SHOW_IF: Record<string, string> = { 'PAYMENT TERMS': 'invoice.paymentTerms', '{{invoice.paymentTerms}}': 'invoice.paymentTerms', 'BANK DETAILS': 'bank.*', '{{invoice.notes}}': 'invoice.notes' };
 
-/** Brings a saved template up to date without touching anything the admin changed. */
-export function upgradeInvoiceTemplate(t: InvoiceTemplate): InvoiceTemplate {
+/** The built-in design with the given logo in its logo box. */
+export function defaultTemplateWithLogo(fileId: number | null): InvoiceTemplate {
+  return { ...DEFAULT_INVOICE_TEMPLATE, blocks: DEFAULT_INVOICE_TEMPLATE.blocks.map((b) => (b.id === 'logo' && b.type === 'image' ? { ...b, fileId } : b)) };
+}
+/** The uploaded logo of a template, if any. */
+export function templateLogo(t: InvoiceTemplate): number | null {
+  const b = t.blocks.find((x) => x.id === 'logo');
+  return b?.type === 'image' ? b.fileId : null;
+}
+/** Comparable form of a design: key order, unset options and the uploaded logo do not count. */
+const fingerprint = (t: InvoiceTemplate) => JSON.stringify({ ...t, blocks: t.blocks.map((b) => (b.id === 'logo' && b.type === 'image' ? { ...b, fileId: null } : b)) },
+  (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined && x !== false).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+
+/**
+ * Brings a saved template up to date without touching anything the admin changed.
+ * A saved copy of the earlier built-in design (at most a logo added) becomes the current built-in design.
+ */
+export function upgradeInvoiceTemplate(saved: InvoiceTemplate): InvoiceTemplate {
+  const t = upgradeTexts(saved);
+  return fingerprint(t) === fingerprint(CLASSIC_INVOICE_TEMPLATE) ? defaultTemplateWithLogo(templateLogo(t)) : t;
+}
+function upgradeTexts(t: InvoiceTemplate): InvoiceTemplate {
   return {
     ...t,
     blocks: t.blocks.map((b) => {
