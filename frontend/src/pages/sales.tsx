@@ -31,6 +31,9 @@ const initials = (name?: string) => (name ?? '?').split(/\s+/).filter(Boolean).s
 const compactMoney = (v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v)));
 const stageAccent = (s: any) => (s.isWon ? 'border-t-success' : s.isLost ? 'border-t-danger' : 'border-t-primary');
 
+/** `term` must already be trimmed and lower-case. Used by the toolbar search and each stage's own search. */
+const matchesLead = (l: any, term: string) => !term || [l.name, l.referenceNo, l.contactPerson, l.email, l.phone].some((v) => v && String(v).toLowerCase().includes(term));
+
 /** Which lead is being dragged and from which stage, so every column can react. */
 const DragState = createContext<{ leadId: number | null; fromStageId: number | null }>({ leadId: null, fromStageId: null });
 
@@ -108,18 +111,21 @@ function LeadCard({ lead, stage, stages, onMove }: { lead: any; stage: any; stag
   );
 }
 
-function StageColumn({ stage, leads, stages, onMove, collapsed, onToggle }: { stage: any; leads: any[]; stages: any[]; onMove: (lead: any, stageId: number) => void; collapsed: boolean; onToggle: () => void }) {
+function StageColumn({ stage, leads: stageLeads, stages, onMove, collapsed, onToggle }: { stage: any; leads: any[]; stages: any[]; onMove: (lead: any, stageId: number) => void; collapsed: boolean; onToggle: () => void }) {
   const { setNodeRef, isOver } = useDroppable({ id: `stage-${stage.id}`, data: { stageName: stage.name } });
   const drag = useContext(DragState);
   const dragging = drag.leadId !== null;
   const isSource = dragging && drag.fromStageId === stage.id;
   const target = isOver && !isSource; // a real move will happen if dropped here
+  const [search, setSearch] = useState('');
+  const term = search.trim().toLowerCase();
+  const leads = stageLeads.filter((l) => matchesLead(l, term));
   const total = leads.reduce((a, l) => a + Number(l.budget ?? 0), 0);
   if (collapsed) {
     return (
-      <button ref={setNodeRef} onClick={onToggle} className={cn('flex h-full w-11 shrink-0 flex-col items-center gap-2 rounded-lg border-t-4 bg-muted/60 py-3 text-xs font-semibold text-subtle transition-all duration-150 hover:bg-muted', stageAccent(stage), dragging && !isSource && 'outline-dashed outline-2 outline-offset-[-2px] outline-primary/30', target && 'bg-primary/10 text-primary outline outline-primary')} aria-label={`Expand ${stage.name} (${leads.length})`}>
+      <button ref={setNodeRef} onClick={onToggle} className={cn('flex h-full w-11 shrink-0 flex-col items-center gap-2 rounded-lg border-t-4 bg-muted/60 py-3 text-xs font-semibold text-subtle transition-all duration-150 hover:bg-muted', stageAccent(stage), dragging && !isSource && 'outline-dashed outline-2 outline-offset-[-2px] outline-primary/30', target && 'bg-primary/10 text-primary outline outline-primary')} aria-label={`Expand ${stage.name} (${stageLeads.length})`}>
         <ChevronsLeftRight className="h-4 w-4" aria-hidden />
-        <span className="rounded-full bg-surface px-1.5">{leads.length}</span>
+        <span className="rounded-full bg-surface px-1.5">{stageLeads.length}</span>
         <span className="[writing-mode:vertical-rl]">{stage.name}</span>
       </button>
     );
@@ -131,16 +137,21 @@ function StageColumn({ stage, leads, stages, onMove, collapsed, onToggle }: { st
           <p className="flex items-center gap-1.5 text-sm font-semibold">
             {stage.isWon && <Trophy className="h-3.5 w-3.5 text-success" aria-hidden />}{stage.isLost && <XCircle className="h-3.5 w-3.5 text-danger" aria-hidden />}
             <span className="truncate">{stage.name}</span>
-            <span className="rounded-full bg-surface px-1.5 text-xs font-medium text-subtle">{leads.length}</span>
+            <span className="rounded-full bg-surface px-1.5 text-xs font-medium text-subtle">{term ? `${leads.length} of ${stageLeads.length}` : leads.length}</span>
           </p>
           <p className="text-xs text-subtle">{total ? `LKR ${compactMoney(total)}` : 'No value'}{!stage.isWon && !stage.isLost && ` · ${stage.probability}% likely`}</p>
         </div>
         <button onClick={onToggle} className="rounded p-1 text-subtle hover:bg-surface hover:text-fg" aria-label={`Collapse ${stage.name}`} title="Collapse column"><ChevronsRightLeft className="h-4 w-4" /></button>
       </div>
+      <div className="relative px-2 pb-2">
+        <Search className="pointer-events-none absolute left-4 top-2 h-4 w-4 text-subtle" aria-hidden />
+        <Input value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setSearch(''); }} placeholder="Search this stage…" className="h-8 px-8 text-xs" aria-label={`Search in ${stage.name}`} />
+        {search && <button type="button" onClick={() => setSearch('')} className="absolute right-3.5 top-1.5 rounded p-0.5 text-subtle hover:bg-muted hover:text-fg" aria-label={`Clear search in ${stage.name}`}><X className="h-4 w-4" /></button>}
+      </div>
       <div className="scrollbar-thin min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
         {target && <div className="flex items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-primary bg-surface/70 px-3 py-3 text-xs font-medium text-primary"><ArrowRight className="h-3.5 w-3.5" aria-hidden />Move to {stage.name}</div>}
         {leads.map((l) => <LeadCard key={l.id} lead={l} stage={stage} stages={stages} onMove={onMove} />)}
-        {!leads.length && !target && <div className="rounded-lg border-2 border-dashed border-border px-3 py-6 text-center text-xs text-subtle">{dragging && !isSource ? 'Drop here' : 'No deals in this stage'}</div>}
+        {!leads.length && !target && <div className="rounded-lg border-2 border-dashed border-border px-3 py-6 text-center text-xs text-subtle">{dragging && !isSource ? 'Drop here' : term && stageLeads.length ? 'No matching deals' : 'No deals in this stage'}</div>}
       </div>
     </div>
   );
@@ -282,7 +293,7 @@ export function PipelinePage() {
   const term = f.q.trim().toLowerCase();
   const added = (l: any) => localDay(l.createdAt);
   const filtered = leads.filter((l) =>
-    (!term || [l.name, l.referenceNo, l.contactPerson, l.email, l.phone].some((v) => v && String(v).toLowerCase().includes(term))) &&
+    matchesLead(l, term) &&
     (f.campaign === 'all' || (f.campaign === 'none' ? !l.campaign : String(l.campaign?.id) === f.campaign)) &&
     (f.owner === 'all' || (f.owner === 'me' ? l.owner?.id === me?.id : f.owner === 'none' ? !l.owner : String(l.owner?.id) === f.owner)) &&
     (f.stage === 'all' || String(l.stageId) === f.stage) && (f.source === 'all' || l.source === f.source) &&

@@ -66,6 +66,24 @@ describe('pipeline filters', () => {
   });
 });
 
+describe('stage search', () => {
+  it('filters only its own column and can be cleared', async () => {
+    const stage = (id: number, name: string) => ({ id, name, probability: 10, isWon: false, isLost: false, position: id });
+    get.mockImplementation(async (url: string) => (url === '/sales/pipeline' ? { data: { stages: [stage(1, 'New'), stage(2, 'Contacted')], leads: [...leads, lead(3, 'Gamma Cafe', { stageId: 2 })] }, metrics: { winRate: 0, openValue: '0', weightedValue: '0', count: 3 } } : { data: [] }));
+    wrap(<PipelinePage />);
+    const box = await screen.findByRole('textbox', { name: 'Search in New' });
+    fireEvent.change(box, { target: { value: ' ALPHA ' } });
+    expect(screen.getByText('Alpha Hotel')).toBeTruthy();
+    expect(screen.queryByText('Beta Shop')).toBeNull();
+    expect(screen.getByText('Gamma Cafe')).toBeTruthy();
+    expect(screen.getByText('1 of 2')).toBeTruthy();
+    fireEvent.change(box, { target: { value: 'zzz' } });
+    expect(screen.getByText('No matching deals')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search in New' }));
+    expect(screen.getByText('Beta Shop')).toBeTruthy();
+  });
+});
+
 describe('outreach and follow-up actions', () => {
   it('opening WhatsApp is logged as opened; a message counts only after confirming', async () => {
     wrap(<OutreachActions basePath="/research/5" whatsapp="0771234567" comm={none} onChange={() => undefined} />);
