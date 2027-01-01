@@ -96,7 +96,7 @@ export function AssignDialog({ rows, open, onOpenChange, onDone }: { rows: Selec
     let assigned = 0, moved = 0;
     try {
       if (fresh.length) { const r = (await post<{ data: { assigned: number; failed: { message: string }[] } }>('/research/assign', { ids: fresh.map((x) => x.researchId), ownerId: Number(owner), reason: reason.trim() || undefined })).data; assigned = r.assigned; problems.push(...r.failed.map((f) => f.message)); }
-      if (moving.length) moved = (await post<{ data: { reassigned: number } }>('/sales/leads/bulk-reassign', { leads: moving.map((x) => ({ id: x.leadId, ownerId: x.ownerId })), ownerId: Number(owner), reason: reason.trim() })).data.reassigned;
+      if (moving.length) { const r = (await post<{ data: { reassigned: number; failed: { message: string }[] } }>('/sales/leads/bulk-reassign', { leads: moving.map((x) => ({ id: x.leadId, ownerId: x.ownerId })), ownerId: Number(owner), reason: reason.trim() })).data; moved = r.reassigned; problems.push(...r.failed.map((f) => f.message)); }
     } catch (e) { problems.push(...issuesOf(e)); }
     setBusy(false);
     if (assigned || moved) toast.success([assigned && `${assigned} assigned`, moved && `${moved} reassigned`].filter(Boolean).join(', '));

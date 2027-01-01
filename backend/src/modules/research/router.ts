@@ -15,7 +15,7 @@ import { audit, activity, diff, nextNumber, notify } from '../../lib/services.js
 import { currentUser, can, scope, staffOnly, AuthUser } from '../../middleware/auth.js';
 import { communicationHistory, communicationSummaries, recordCommunication } from '../leads/service.js';
 import { userNames, campaignAccessWhere } from '../campaigns/service.js';
-import { assertAssign, assignResearch, AssignResult, businessDuplicates, canAssign, canViewAllResearch, DuplicateMatch, notifyAssignments, rejectIssues, researchKeys, salesperson, TX_OPTIONS } from '../sales/service.js';
+import { assertAssign, assignResearch, AssignResult, businessDuplicates, canAssign, canViewAllResearch, DuplicateMatch, leadFailure, notifyAssignments, rejectIssues, researchKeys, salesperson, TX_OPTIONS } from '../sales/service.js';
 
 export const researchRouter = Router();
 researchRouter.use('/research', staffOnly);
@@ -325,7 +325,12 @@ researchRouter.post('/research/assign', route(async (req, res) => {
   const done: AssignResult[] = [], failed: { id: number; message: string }[] = [];
   for (const id of ids) {
     try { done.push(await assignResearch(u, { researchId: id, ownerId: owner.id, reason: b.reason, bulk }, owner, req.ip)); }
-    catch (e) { if (!(e instanceof AppError) || !bulk) throw e; failed.push({ id, message: e.message }); }
+    catch (e) {
+      const r = await prisma.leadResearch.findUnique({ where: { id }, select: { companyName: true } });
+      const problem = leadFailure(e, r?.companyName ?? 'This lead', { researchId: id });
+      if (!bulk) throw problem;
+      failed.push({ id, message: problem.message });
+    }
   }
   const fresh = done.filter((d) => !d.repeated);
   await notifyAssignments(u, owner, fresh.map((d) => ({ id: d.leadId, name: d.name, from: null })), b.reason ?? '');

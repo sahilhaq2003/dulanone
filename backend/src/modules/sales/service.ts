@@ -210,6 +210,15 @@ export async function recordAssignment(tx: Tx, p: { leadId: number; from: number
   await tx.leadFollowUp.updateMany({ where: { leadId: p.leadId, status: 'pending' }, data: { userId: p.to } });
 }
 
+/** What to tell the user when one lead of a request fails. An unexpected error is logged; each lead is its own transaction, so nothing of that lead was saved. */
+export function leadFailure(e: unknown, name: string, about: object): AppError {
+  if (e instanceof AppError) return e;
+  logger.error({ err: e, ...about }, 'Lead assignment failed');
+  return new AppError(500, 'ASSIGN_FAILED', `${name} could not be assigned because of a technical problem. Nothing was changed for this lead.`);
+}
+/** A TEXT column holds 65,535 bytes; old research can have several long notes that are joined into one. */
+const fitText = (s: string) => { const b = Buffer.from(s); return b.length <= 65_000 ? s : `${b.subarray(0, 65_000).toString('utf8').replace(/\uFFFD+$/, '')}…`; };
+
 export interface AssignInput { researchId: number; ownerId: number; reason?: string | null; bulk?: boolean }
 export interface AssignResult { researchId: number; leadId: number; referenceNo: string; linked: boolean; repeated: boolean; name: string }
 /**
@@ -253,7 +262,7 @@ export async function assignResearch(u: AuthUser, i: AssignInput, owner: { id: n
       const lead = await tx.lead.create({ data: {
         referenceNo: await nextNumber(tx, 'lead', REFERENCE_PREFIXES.lead), name: r.companyName, contactPerson: r.contactPerson, jobTitle: r.designation, phone: r.phone ?? r.whatsapp, email: r.email, businessType: r.businessType ?? r.industry, industryId: industry?.id ?? null,
         source: 'Lead research', salesTrack: 'outbound', commMethod: 'outbound', campaignId: r.campaignId, campaignStatus: r.campaignId ? 'New' : null, stageId: stage.id, stageEnteredAt: now, ownerId: owner.id, assignedAt: now, assignedById: u.id, createdById: r.researcherId, priority: r.priority, winProbability: 10, researchId: r.id,
-        selectedServices: r.services ?? undefined, screeningNotes: r.researchNotes ?? ([r.description, r.problems, r.findings].filter(Boolean).join('\n\n') || null), clientId: client?.id ?? null, intakeData: json(leadIntake(r)),
+        selectedServices: r.services ?? undefined, screeningNotes: r.researchNotes ?? (fitText([r.description, r.problems, r.findings].filter(Boolean).join('\n\n')) || null), clientId: client?.id ?? null, intakeData: json(leadIntake(r)),
       } });
       await tx.leadStageHistory.create({ data: { leadId: lead.id, toKey: 'new', userId: u.id, ownerId: owner.id, source: 'assignment', enteredAt: now } });
       await tx.leadAssignment.create({ data: { leadId: lead.id, toUserId: owner.id, byUserId: u.id, bulk: !!i.bulk, reason: i.reason || null, assignedAt: now } });

@@ -16,6 +16,9 @@ All notable changes to Dulan One are recorded here. Versions follow semantic ver
 - *Lead Management* is replaced by *Sales Performance*.
 - PDF reports: long text wraps inside its own row.
 
+### Fixed
+- Bulk assignment stopped when a research lead had several phone numbers in one field. Leads and clients now hold the same length as research, and one failing lead is named and no longer stops the others.
+
 See `docs/reports/SALES_PERFORMANCE_UPGRADE.md`.
 
 ## [2.1.0] — 2026-12-08

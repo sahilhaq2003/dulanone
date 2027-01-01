@@ -453,6 +453,21 @@ run('Sales department workflow (integration)', () => {
     expect(await prisma.auditLog.count({ where: { action: 'report.exported', entityId: 'salesperson-leads', userId: ids.admin } })).toBe(5);
   });
 
+  it('bulk assignment: several phone numbers fit, long old notes fit, and one broken lead never stops the others', async () => {
+    const raw = (d: object) => prisma.leadResearch.create({ data: { referenceNo: `RS-${key().slice(0, 8)}`, researcherId: ids.researcher!, companyName: `Bulk ${key().slice(0, 13)}`, status: 'Active', ...d } as never });
+    const phones = '077 123 4567 / 071 234 5678 / 011 234 5678 / 0812 345 678', first = await raw({}), long = await raw({ phone: phones }), wa = await raw({ whatsapp: phones });
+    const old = await raw({ description: 'අ'.repeat(8000), problems: 'අ'.repeat(8000), findings: 'අ'.repeat(8000) }), last = await raw({});
+    const r = await assign([first.id, long.id, wa.id, old.id, last.id], ids.sachini!);
+    expect([r.status, r.body.data?.assigned, r.body.data?.failed]).toEqual([200, 5, []]);
+    expect((await prisma.lead.findUniqueOrThrow({ where: { researchId: long.id } })).phone).toBe(phones);
+    // A campaign that no longer exists makes the database refuse the middle lead.
+    const a = await raw({}), broken = await raw({ campaignId: 99999999 }), z = await raw({}), part = await assign([a.id, broken.id, z.id], ids.sachini!);
+    expect([part.status, part.body.data.assigned]).toEqual([200, 2]);
+    expect(part.body.data.failed).toEqual([{ id: broken.id, message: expect.stringContaining(`${broken.companyName} could not be assigned`) }]);
+    expect(await prisma.lead.count({ where: { researchId: { in: [a.id, z.id] }, ownerId: ids.sachini } })).toBe(2); expect(await prisma.lead.count({ where: { researchId: broken.id } })).toBe(0);
+    expect((await assign([broken.id], ids.sachini!)).body.error.message).toContain(broken.companyName);
+  });
+
   it('39: legacy records stay open and readable and never create a new contact', async () => {
     const stage = await prisma.pipelineStage.findUniqueOrThrow({ where: { key: 'contacted' } });
     const old = await prisma.lead.create({ data: { referenceNo: 'OLD-1', name: 'Old customer', stageId: stage.id, ownerId: ids.sachini, legacy: true, legacyContact: true, stageEnteredAt: new Date() } });

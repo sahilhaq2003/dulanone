@@ -935,13 +935,13 @@ model Client {
   name             String   @db.VarChar(190)
   industryId       Int?
   email            String?  @db.VarChar(190)
-  phone            String?  @db.VarChar(40)
+  phone            String?  @db.VarChar(60)
   website          String?  @db.VarChar(255)
   address          String?  @db.Text
   tin              String?  @db.VarChar(40)
   registrationNo   String?  @db.VarChar(60)
   vatNumber        String?  @db.VarChar(40)
-  phone2           String?  @db.VarChar(40)
+  phone2           String?  @db.VarChar(60)
   billingAddress   String?  @db.Text
   billingType      String?  @db.VarChar(30)
   billingNotes     String?  @db.Text
@@ -1000,10 +1000,10 @@ model ClientContact {
   name       String  @db.VarChar(160)
   role       String? @db.VarChar(120)
   email      String? @db.VarChar(190)
-  phone      String? @db.VarChar(40)
+  phone      String? @db.VarChar(60)
   isPrimary  Boolean @default(false)
   isApprover Boolean @default(false)
-  phone2     String? @db.VarChar(40)
+  phone2     String? @db.VarChar(60)
   isBilling  Boolean @default(false)
   client     Client  @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
@@ -1040,7 +1040,7 @@ model Lead {
   referenceNo        String    @unique @db.VarChar(40)
   name               String    @db.VarChar(190)
   contactPerson      String?   @db.VarChar(190)
-  phone              String?   @db.VarChar(40)
+  phone              String?   @db.VarChar(60)
   email              String?   @db.VarChar(190)
   industryId         Int?
   packageId          Int?

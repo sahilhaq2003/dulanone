@@ -14,7 +14,7 @@ import { resourceDef, scopeWhere } from '../resources/router.js';
 import { userNames } from '../campaigns/service.js';
 import { emailSchema, emailData } from '../research/router.js';
 import { communicationHistory, communicationSummaries, isOverdue, localDateTime, notifyNewFollowUp, notifyOwnerChange, recordCommunication } from '../leads/service.js';
-import { assertAssign, callFacts, canAssign, notifyAssignments, reassignLead, recordCall, salesperson, salesSettings, saveQualification, stageReadiness, syncFollowUp, voidCall, voidEvent } from '../sales/service.js';
+import { assertAssign, callFacts, canAssign, leadFailure, notifyAssignments, reassignLead, recordCall, salesperson, salesSettings, saveQualification, stageReadiness, syncFollowUp, voidCall, voidEvent } from '../sales/service.js';
 import { stageCalendar } from '../sales/performance.js';
 
 export const pipelineRouter = Router();
@@ -308,9 +308,13 @@ pipelineRouter.post('/sales/leads/bulk-reassign', route(async (req, res) => {
   const moved = found.filter((l) => rows.find((r) => r.id === l.id)!.ownerId !== l.ownerId);
   if (moved.length) throw new AppError(409, 'OWNER_CHANGED', `${moved.length} selected lead(s) changed salesperson in the meantime (${moved.slice(0, 3).map((l) => l.name).join(', ')}). Refresh and try again; nothing was changed.`, { leadIds: moved.map((l) => l.id) });
   const done: { id: number; name: string; from: number | null }[] = [];
-  for (const l of found) { const r = await reassignLead(u, l.id, owner, { reason: b.reason, bulk: true }, req.ip); if (r.changed) done.push({ id: l.id, name: l.name, from: r.from }); }
+  const failed: { id: number; message: string }[] = [];
+  for (const l of found) {
+    try { const r = await reassignLead(u, l.id, owner, { reason: b.reason, bulk: true }, req.ip); if (r.changed) done.push({ id: l.id, name: l.name, from: r.from }); }
+    catch (e) { const problem = leadFailure(e, l.name, { leadId: l.id }); if (found.length === 1) throw problem; failed.push({ id: l.id, message: problem.message }); }
+  }
   await notifyAssignments(u, owner, done, b.reason);
-  res.json({ data: { reassigned: done.length, unchanged: found.length - done.length } });
+  res.json({ data: { reassigned: done.length, unchanged: found.length - done.length - failed.length, failed } });
 }));
 
 // ------------------------------------------------------------------ dashboards
