@@ -420,8 +420,23 @@ run('Sales department workflow (integration)', () => {
     expect((await list({})).total).toBe(mine.length);
     expect((await list({ by: 'any' })).total).toBe(mine.length + 1);
     expect(idsOf(await list({ by: undefined }))).toContain(added.body.data.id);
-    const found = await list({ by: 'created', userId: ids.researcher });
-    expect(found.total).toBe(await prisma.lead.count({ where: { research: { researcherId: ids.researcher }, archived: false } })); expect(found.total).toBeGreaterThan(0);
+    // Everything the researcher added: pipeline leads once, and research that never reached the pipeline.
+    const open = await research(), draft = await http().post('/api/research').set(as('researcher')).send({ companyName: `Draft ${key().slice(0, 8)}`, submit: false }); expect([open.status, draft.status]).toEqual([201, 201]);
+    const raw = (d: object) => prisma.leadResearch.create({ data: { referenceNo: `RS-${key().slice(0, 8)}`, researcherId: ids.researcher!, companyName: `R ${key().slice(0, 8)}`, ...d } as never });
+    const rejected = await raw({ status: 'Rejected' }), linked = await raw({ status: 'Active', linkedLeadId: added.body.data.id }), ownLead = await prisma.lead.findFirstOrThrow({ where: { createdById: ids.researcher, archived: false } }), twice = await raw({ status: 'Active', linkedLeadId: ownLead.id });
+    const mineR = (q: object = {}) => list({ by: 'created', userId: ids.researcher, ...q }), found = await mineR();
+    const [pipeline, loose] = await Promise.all([prisma.lead.count({ where: { createdById: ids.researcher, archived: false } }), prisma.leadResearch.count({ where: { researcherId: ids.researcher, lead: null } })]);
+    // "twice" belongs to a lead that is in the list already.
+    expect(found.total).toBe(pipeline + loose - 1); expect(found.stages.reduce((a: number, s: { count: number }) => a + s.count, 0)).toBe(found.total);
+    for (const [stage, id, label] of [['unassigned', open.body.data.id, 'Not assigned yet'], ['draft', draft.body.data.id, 'Research draft'], ['rejected', rejected.id, 'Rejected'], ['linked', linked.id, `Linked to ${added.body.data.referenceNo}`]] as const) {
+      const part = await mineR({ stageId: stage }); expect(part.data.find((r: { id: number }) => r.id === id)).toMatchObject({ kind: 'research', stage: label, createdBy: 'researcher' }); expect(part.total).toBe(found.stages.find((s: { id: string }) => s.id === stage).count);
+    }
+    expect((await mineR({ stageId: 'linked' })).data.map((r: { id: number }) => r.id)).not.toContain(twice.id);
+    const full = (await read({ by: 'created', userId: ids.researcher, format: 'csv' })).text; for (const ref of [open.body.data.referenceNo, rejected.referenceNo, ownLead.referenceNo]) expect(full.split(ref)).toHaveLength(2);
+    expect((await list({ userId: ids.researcher })).stages.some((s: { id: string }) => s.id === 'unassigned')).toBe(false);
+    const counts = (await http().get(`${url}/people`).set(as('admin'))).body.data.find((p: { id: number }) => p.id === ids.researcher).leads;
+    expect(counts).toMatchObject({ created: found.total, any: (await list({ by: 'any', userId: ids.researcher })).total });
+    await prisma.leadResearch.deleteMany({ where: { id: { in: [rejected.id, linked.id, twice.id] } } });
     expect((await http().get(`${url}/people`).set(as('admin'))).body.data.find((p: { id: number }) => p.id === ids.sachini).leads).toEqual({ any: mine.length + 1, assigned: mine.length, created: 1 });
     // Campaign filter, in the list and in the download.
     const camp = await prisma.salesCampaign.findFirstOrThrow(), tagged = mine[1]!, before = tagged.campaignId;
@@ -435,7 +450,7 @@ run('Sales department workflow (integration)', () => {
     await prisma.lead.update({ where: { id: tagged.id }, data: { campaignId: before } });
     const hidden = await assigned(); await prisma.lead.update({ where: { id: hidden.id }, data: { archived: true } });
     expect([(await read({})).body.total, (await read({ archived: 'true' })).body.total]).toEqual([mine.length, mine.length + (await prisma.lead.count({ where: { ownerId: ids.sachini!, archived: true } }))]);
-    expect(await prisma.auditLog.count({ where: { action: 'report.exported', entityId: 'salesperson-leads', userId: ids.admin } })).toBe(4);
+    expect(await prisma.auditLog.count({ where: { action: 'report.exported', entityId: 'salesperson-leads', userId: ids.admin } })).toBe(5);
   });
 
   it('39: legacy records stay open and readable and never create a new contact', async () => {

@@ -8,7 +8,7 @@
 - **Follow-up 01 and 02:** each needs its own recorded call with screenshot, next action and next date; an answered call also needs duration, customer response and meeting status.
 - **Lost** needs a reason and an explanation in your own words.
 - **My Performance** shows targets and open work. No daily report is needed.
-- **Super administrators:** *Administration → Salesperson Leads* lists the leads a person is assigned to, created, or both, and downloads them as Excel, CSV or PDF.
+- **Super administrators:** *Administration → Salesperson Leads* lists every lead a person is assigned to or added (including research that is not assigned yet, drafts and rejected research) and downloads them as Excel, CSV or PDF.
 - **Managers:** *Sales Performance* (select a figure to see its records), *Sales Plans*, *Sales Targets & Rules*.
 - Open a lead to log calls, meetings, emails and notes, set the next follow-up, and attach files.
 
