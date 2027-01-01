@@ -107,6 +107,8 @@ export const NOTIFICATION_CATEGORIES: { key: string; label: string; types: strin
   { key: 'followup_new', label: 'New follow-up', types: ['lead.followup_new'] },
   { key: 'followup_upcoming', label: 'Upcoming follow-up', types: ['lead.followup_due'] },
   { key: 'followup_overdue', label: 'Overdue follow-up', types: ['lead.followup_overdue'] },
+  { key: 'sales_warning', label: 'Sales & research warnings', types: ['sales.warning.*'] },
+  { key: 'lead_lost', label: 'Lead lost', types: ['lead.lost'] },
   { key: 'campaign', label: 'Campaign updates', types: ['campaign.*', 'trial.*'] },
   { key: 'invoice_created', label: 'Invoice created', types: ['invoice.created'] },
   { key: 'payment_submitted', label: 'Payment submitted', types: ['payment.submitted'] },
@@ -118,7 +120,7 @@ export const NOTIFICATION_CATEGORIES: { key: string; label: string; types: strin
 export function notificationCategory(type: string): string {
   return NOTIFICATION_CATEGORIES.find((c) => c.types.some((t) => (t.endsWith('.*') ? type.startsWith(t.slice(0, -1)) : t === type)))?.key ?? 'general';
 }
-const HIGH_PRIORITY_TYPES = ['lead.followup_overdue', 'payment.rejected', 'payment.outstanding', 'task.overdue', 'trial.milestone_overdue', 'publish.failed'];
+const HIGH_PRIORITY_TYPES = ['lead.followup_overdue', 'sales.warning.missed', 'sales.warning.stage', 'payment.rejected', 'payment.outstanding', 'task.overdue', 'trial.milestone_overdue', 'publish.failed'];
 export const defaultNotificationPriority = (type: string): NotificationPriority => (HIGH_PRIORITY_TYPES.includes(type) ? 'high' : 'normal');
 
 // ------------------------------------------------------------------ invoice payment stage

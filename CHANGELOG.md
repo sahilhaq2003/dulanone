@@ -2,6 +2,20 @@
 
 All notable changes to Dulan One are recorded here. Versions follow semantic versioning.
 
+## [Unreleased]
+
+### Added
+- **Sales performance**: daily, weekly and monthly results calculated from recorded work, personal and management dashboards with the records behind every figure, dated targets, plans, carry-forward, monthly research recap and 15 reports.
+- Customer calling form, call evidence (duration and screenshot), stage conditions, stage durations with warnings, follow-up list, Lost reasons with automatic email.
+- Single and bulk assignment and reassignment of research leads with history; individual permissions.
+
+### Changed
+- Research leads no longer need approval. Assignment moves a lead into the pipeline. Former approval information stays visible as history.
+- Short research form with mandatory source URL and a duplicate check before saving.
+- *Lead Management* is replaced by *Sales Performance*.
+
+See `docs/reports/SALES_PERFORMANCE_UPGRADE.md`.
+
 ## [2.1.0] — 2026-12-08
 
 ### Added

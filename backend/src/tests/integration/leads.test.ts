@@ -54,7 +54,7 @@ run('Leads, follow-ups and payments (integration)', () => {
 
   it('researched lead: campaign, outreach and assignment reach the pipeline once, with history', async () => {
     const id = (await http().post('/api/research').set(as('researcher')).send({})).body.data.id;
-    await http().put(`/api/research/${id}`).set(as('researcher')).send({ campaignId: ids.campaign, companyName: 'Sun Hotel', industry: 'Tourism', contactPerson: 'Owner', phone: '0771112223', email: 'hello@sunhotel.test', website: 'https://sunhotel.test', description: 'Small hotel on the coast.', problems: 'No online booking available.', findings: 'Checked the public listing.', services: ['Social Media Marketing'], recommendedMethod: 'outbound', methodReason: 'Phone works best' });
+    await http().put(`/api/research/${id}`).set(as('researcher')).send({ campaignId: ids.campaign, companyName: 'Sun Hotel', industry: 'Tourism', businessType: 'Hotel', city: 'Galle', contactPerson: 'Owner', phone: '0771112223', email: 'hello@sunhotel.test', website: 'https://sunhotel.test', services: ['Social Media Marketing'], researchNotes: 'Small hotel without online booking.', sourcePlatform: 'Google Maps', sourceUrls: ['https://maps.example.test/sun-hotel'], priority: 'High' });
     const send = (method: string, status = 'confirmed') => http().post(`/api/research/${id}/communications`).set(as('researcher')).send({ method, status });
     // Opening WhatsApp is not the same as sending a message.
     expect((await send('whatsapp', 'opened')).status).toBe(201);
@@ -72,13 +72,13 @@ run('Leads, follow-ups and payments (integration)', () => {
     expect(listed.body.data[0]).toMatchObject({ campaign: 'Hotel outreach', companyName: 'Sun Hotel' });
     expect((await http().get('/api/research').set(as('mm')).query({ scope: 'all', comm: 'none' })).body.data).toHaveLength(0);
 
-    const ok = await http().post(`/api/research/${id}/review`).set(as('mm')).send({ decision: 'approve', remarks: 'Good lead', finalMethod: 'outbound', assignedToId: ids.sales1, priority: 'High', initialProbability: 20 });
+    const ok = await http().post('/api/research/assign').set(as('mm')).send({ ids: [id], ownerId: ids.sales1 });
     expect(ok.status).toBe(200);
-    ids.lead = ok.body.data.lead.id;
+    ids.lead = ok.body.data.leads[0].leadId;
     const row = (await http().get('/api/sales/pipeline').set(as('sales1'))).body.data.leads.find((l: { id: number }) => l.id === ids.lead);
     expect(row).toMatchObject({ name: 'Sun Hotel', campaign: { id: ids.campaign, name: 'Hotel outreach' }, priority: 'High', owner: { id: ids.sales1 } });
     for (const m of ['whatsapp', 'email', 'contact_form']) expect(row.comm[m]).toBeTruthy();
-    // A new lead is due today, not overdue the moment it is approved.
+    // A new lead is due today, not overdue the moment it is assigned.
     expect(leads.isOverdue(await lead(ids.lead))).toBe(false);
     const profile = (await http().get(`/api/sales/leads/${ids.lead}/profile`).set(as('sales1'))).body.data;
     expect(profile.communications).toHaveLength(4);
@@ -88,10 +88,12 @@ run('Leads, follow-ups and payments (integration)', () => {
 
   it('research for a business already in the pipeline updates that lead instead of adding one', async () => {
     const id = (await http().post('/api/research').set(as('researcher')).send({})).body.data.id;
-    await http().put(`/api/research/${id}`).set(as('researcher')).send({ companyName: 'Sun Hotel', industry: 'Tourism', contactPerson: 'Owner', phone: '0771112223', description: 'Small hotel on the coast.', problems: 'No online booking available.', findings: 'Checked the public listing.', services: ['Social Media Marketing'], recommendedMethod: 'outbound', methodReason: 'Phone works best' });
-    await http().post(`/api/research/${id}/submit`).set(as('researcher'));
-    const r = await http().post(`/api/research/${id}/review`).set(as('mm')).send({ decision: 'approve', remarks: 'Same business', finalMethod: 'outbound', assignedToId: ids.sales1, priority: 'High', initialProbability: 25 });
-    expect(r.body.data).toMatchObject({ linked: true, lead: { id: ids.lead } });
+    await http().put(`/api/research/${id}`).set(as('researcher')).send({ companyName: 'Sun Hotel', industry: 'Tourism', businessType: 'Hotel', city: 'Galle', phone: '0771112223', services: ['Social Media Marketing'], researchNotes: 'Same hotel found on Facebook.', sourcePlatform: 'Facebook', sourceUrls: ['https://facebook.example.test/sun-hotel'] });
+    expect((await http().post(`/api/research/${id}/submit`).set(as('researcher'))).body.error.code).toBe('DUPLICATE_BUSINESS');
+    // Records from before the duplicate check are already active: assigning them uses the existing lead.
+    await prisma.leadResearch.update({ where: { id }, data: { status: 'Active', legacy: true } });
+    const r = await http().post('/api/research/assign').set(as('mm')).send({ ids: [id], ownerId: ids.sales1 });
+    expect(r.body.data.leads[0]).toMatchObject({ linked: true, leadId: ids.lead });
     expect(await prisma.lead.count({ where: { name: 'Sun Hotel' } })).toBe(1);
     expect((await lead(ids.lead)).campaignId).toBe(ids.campaign);
   });

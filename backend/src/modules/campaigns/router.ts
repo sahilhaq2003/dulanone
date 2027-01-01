@@ -11,7 +11,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
-  REFERENCE_PREFIXES, LEAD_CAMPAIGN_STATUSES, CLOSED_LEAD_STATUSES, leadStatusNeedsReason, nextContactAction, campaignAcceptsIntake,
+  isMainStage, REFERENCE_PREFIXES, LEAD_CAMPAIGN_STATUSES, CLOSED_LEAD_STATUSES, leadStatusNeedsReason, nextContactAction, campaignAcceptsIntake,
   trialDay, decisionDeadline, trialSchedule, fallbackFinalCheck, activationBlockers, paymentUsd, MIN_TRIAL_AD_BUDGET_USD, DEFAULT_DELIVERABLES, DELIVERABLE_STATUSES, REEL_OPTIONS,
   followUpAnyTimeToday, CLOSED_TRIAL_STATUSES, CLOSURE_REASONS, REPORT_METRICS, effectiveTrialStatus, addDays, Deliverable,
 } from '@dulan/domain';
@@ -21,6 +21,7 @@ import { currentUser, can, assertCan, staffOnly, scope, AuthUser } from '../../m
 import { resourceDef, scopeWhere } from '../resources/router.js';
 import { createProject } from '../projects/service.js';
 import { notifyOwnerChange } from '../leads/service.js';
+import { awardWin, recordAssignment, recordStageChange, reopenStage, startLead, syncFollowUp } from '../sales/service.js';
 import { findDuplicates, todayLocal, trialWhere, seesAllTrials, userNames, contactConfig, syncTrialStatus, campaignAccessWhere, canOpenCampaign } from './service.js';
 
 export const campaignsRouter = Router();
@@ -42,9 +43,16 @@ const STAGE_FOR_STATUS: Record<string, string> = {
   New: 'new', 'Contact requested': 'contacted', 'Information sent': 'awaiting_response', 'Call booked': 'meeting', Qualified: 'interested',
   'Awaiting agreement / payment': 'agreement_pending', 'Ready to start': 'free_trial', 'Trial enrolled': 'free_trial', Won: 'won', 'Not interested': 'not_interested', Disqualified: 'lost',
 };
-async function stageFor(tx: Prisma.TransactionClient, status: string): Promise<number | undefined> {
+/** Outreach statuses describe campaign progress only. They never move a lead through New, Contacted or the follow-up stages, which need call evidence. */
+const OUTREACH_STATUSES = ['New', 'Contact requested', 'Information sent', 'Call booked', 'Qualified'];
+async function stageFor(tx: Prisma.TransactionClient, status: string, lead?: { id: number; stageId: number; legacyContact: boolean }): Promise<number | undefined> {
   const key = STAGE_FOR_STATUS[status];
   if (!key) return undefined;
+  if (lead && OUTREACH_STATUSES.includes(status)) {
+    const current = await tx.pipelineStage.findUnique({ where: { id: lead.stageId } });
+    if (current?.isLost) return (await reopenStage(tx, lead)).id;
+    if (!current || isMainStage(current.key) || isMainStage(key)) return undefined;
+  }
   return (await tx.pipelineStage.findFirst({ where: { key } }))?.id;
 }
 
@@ -272,6 +280,7 @@ campaignsRouter.post('/campaigns/:id/leads', route(async (req, res) => {
       },
     });
     await activity(tx, 'lead', lead.id, u.id, `Admitted to campaign “${c.name}” (${b.salesTrack})${b.screeningNotes ? ` — screening: ${b.screeningNotes}` : ''}`, 'campaign');
+    await startLead(tx, lead, u.id, 'campaign');
     await audit(tx, u.id, 'campaigns.lead_created', 'leads', lead.id, { campaignId: c.id, ownerId }, req.ip);
     return lead;
   });
@@ -330,8 +339,10 @@ campaignsRouter.post('/campaign-leads/:id/contact', route(async (req, res) => {
   // A note never changes the follow-up. A next step that is already possible but not late is due any time today.
   if (data.nextFollowUpAt === undefined && b.event !== 'note') data.nextFollowUpAt = next.dueAt && next.dueAt <= new Date() && !next.overdue ? followUpAnyTimeToday() : next.dueAt;
   const updated = await prisma.$transaction(async (tx) => {
-    if (status !== lead.campaignStatus) { const sid = await stageFor(tx, status); if (sid) data.stage = { connect: { id: sid } }; if (status === 'Not interested') { data.lostReason = b.notes; data.lostAt = dateOnly(todayLocal()); } }
+    if (status !== lead.campaignStatus) { const sid = await stageFor(tx, status, lead); if (sid) data.stage = { connect: { id: sid } }; if (status === 'Not interested') { data.lostReason = b.notes; data.lostAt = dateOnly(todayLocal()); } }
     const r = await tx.lead.update({ where: { id: lead.id }, data });
+    await recordStageChange(tx, { leadId: lead.id, from: lead.stageId, to: r.stageId, userId: u.id, source: 'campaign', reason: b.notes });
+    await syncFollowUp(tx, lead.id, u.id);
     await activity(tx, 'lead', lead.id, u.id, `${text}${b.notes ? `: ${b.notes}` : ''}`, b.event === 'call' ? 'call' : b.channel === 'email' ? 'email' : b.event === 'note' ? 'note' : 'whatsapp', { event: b.event, outcome: b.outcome });
     if (['intro_sent', 'info_pack_sent'].includes(b.event) && b.channel !== 'email') await tx.leadCommunication.create({ data: { leadId: lead.id, researchId: null, campaignId: lead.campaignId, userId: u.id, method: 'whatsapp', status: 'confirmed', sentAt: at, notes: text } });
     if (b.event === 'call') await tx.salesCall.create({ data: { leadId: lead.id, userId: u.id, callAt: at, outcome: CALL_OUTCOME[b.outcome!], notes: b.notes ?? null } });
@@ -358,11 +369,13 @@ campaignsRouter.post('/campaign-leads/:id/status', route(async (req, res) => {
   if (b.status === 'Disqualified' && lead.campaign.kind === 'trial' && !lead.lastCallAt && !/screen|suitab|duplicate|fake|spam|budget/i.test(b.reason ?? '')) throw unprocessable('Log the final call attempt before disqualifying for no response (or give a screening reason).');
   const updated = await prisma.$transaction(async (tx) => {
     const data: Prisma.LeadUpdateInput = { campaignStatus: b.status, statusReason: b.reason ?? null };
-    const sid = await stageFor(tx, b.status);
+    const sid = await stageFor(tx, b.status, lead);
     if (sid) data.stage = { connect: { id: sid } };
     if (['lost', 'not_interested'].includes(STAGE_FOR_STATUS[b.status] ?? '')) { data.lostReason = b.reason; data.lostAt = dateOnly(todayLocal()); data.nextFollowUpAt = null; }
     if (CLOSED_LEAD_STATUSES.includes(from) && !CLOSED_LEAD_STATUSES.includes(b.status)) { data.lostReason = null; data.lostAt = null; }
     const r = await tx.lead.update({ where: { id: lead.id }, data });
+    await recordStageChange(tx, { leadId: lead.id, from: lead.stageId, to: r.stageId, userId: u.id, source: 'campaign', reason: b.reason });
+    await syncFollowUp(tx, lead.id, u.id);
     await activity(tx, 'lead', lead.id, u.id, `Campaign status: ${from} → ${b.status}${b.reason ? ` — ${b.reason}` : ''}`, 'stage');
     await audit(tx, u.id, 'campaigns.lead_status', 'leads', lead.id, { from, to: b.status, reason: b.reason }, req.ip);
     return r;
@@ -372,7 +385,7 @@ campaignsRouter.post('/campaign-leads/:id/status', route(async (req, res) => {
 
 // ------------------------------------------------------------------ lead ownership (single and bulk)
 const BULK_REASSIGN_MAX = 1000;
-const canReassignLeads = (u: AuthUser) => can(u, 'campaigns.manage') || can(u, 'sales.deals.manage');
+const canReassignLeads = (u: AuthUser, bulk = false) => can(u, 'campaigns.manage') || can(u, bulk ? 'leads.reassign_bulk' : 'leads.reassign');
 
 /** The new owner must be active staff who can work this campaign (campaigns.view, and access if it is locked). */
 async function assignableOwner(c: { id: number; locked: boolean; ownerId: number | null }, ownerId: number) {
@@ -395,6 +408,7 @@ async function assignableOwner(c: { id: number; locked: boolean; ownerId: number
 async function transferLeadOwnership(tx: Prisma.TransactionClient, lead: { id: number; ownerId: number | null }, owner: { id: number; name: string }, by: AuthUser, reason: string | null, ip: string | undefined, bulk?: { count: number }) {
   const moved = await tx.lead.updateMany({ where: { id: lead.id, ownerId: lead.ownerId }, data: { ownerId: owner.id, assignedAt: new Date() } });
   if (moved.count !== 1) throw new AppError(409, 'OWNER_CHANGED', 'A selected lead changed owner while you were reassigning. Refresh and try again.', { leadIds: [lead.id] });
+  await recordAssignment(tx, { leadId: lead.id, from: lead.ownerId, to: owner.id, by: by.id, reason, bulk: !!bulk });
   const trials = lead.ownerId == null ? { count: 0 } : await tx.trialEnrollment.updateMany({ where: { leadId: lead.id, salesOwnerId: lead.ownerId }, data: { salesOwnerId: owner.id } });
   const calls = lead.ownerId == null ? { count: 0 } : await tx.meeting.updateMany({ where: { leadId: lead.id, organizerId: lead.ownerId, startAt: { gte: new Date() } }, data: { organizerId: owner.id } });
   await activity(tx, 'lead', lead.id, by.id, `Reassigned to ${owner.name}${bulk ? ` (bulk reassignment of ${bulk.count} leads)` : ''}${reason ? `: ${reason}` : ''}`, 'assignment', { from: lead.ownerId, to: owner.id, bulk: !!bulk });
@@ -404,7 +418,7 @@ async function transferLeadOwnership(tx: Prisma.TransactionClient, lead: { id: n
 
 campaignsRouter.post('/campaign-leads/:id/assign', route(async (req, res) => {
   const u = currentUser(req);
-  if (!canReassignLeads(u)) throw forbidden('Only managers can reassign leads.');
+  if (!canReassignLeads(u)) throw forbidden('You do not have permission to reassign leads.');
   const lead = await loadLead(u, intParam(req.params.id));
   const b = z.object({ ownerId: z.number().int().positive(), reason: z.string().trim().min(3).max(2000) }).parse(req.body);
   const owner = await assignableOwner(lead.campaign, b.ownerId);
@@ -422,7 +436,7 @@ campaignsRouter.post('/campaign-leads/:id/assign', route(async (req, res) => {
  */
 campaignsRouter.post('/campaigns/:id/leads/reassign', route(async (req, res) => {
   const u = currentUser(req);
-  if (!canReassignLeads(u)) throw forbidden('Only managers can reassign leads.');
+  if (!canReassignLeads(u, true)) throw forbidden('You do not have permission to reassign leads.');
   const c = await loadCampaign(u, intParam(req.params.id));
   const b = z.object({
     leads: z.array(z.object({ id: z.number().int().positive(), ownerId: z.number().int().positive().nullable() })).min(1, 'Select at least one lead.').max(BULK_REASSIGN_MAX, `Reassign at most ${BULK_REASSIGN_MAX} leads at a time.`),
@@ -666,6 +680,8 @@ campaignsRouter.post('/trials/:id/activate', route(async (req, res) => {
     const r = await tx.trialEnrollment.update({ where: { id: t.id }, data: { status: 'Trial active', activatedAt: new Date(), activatedById: u.id, decisionDeadline: dateOnly(decisionDeadline(start!)), projectId: project.id } });
     const sid = await stageFor(tx, 'Trial enrolled');
     await tx.lead.update({ where: { id: t.leadId }, data: { campaignStatus: 'Trial enrolled', ...(sid ? { stageId: sid } : {}), nextFollowUpAt: null } });
+    if (sid) await recordStageChange(tx, { leadId: t.leadId, from: t.lead.stageId, to: sid, userId: u.id, source: 'trial' });
+    await syncFollowUp(tx, t.leadId, u.id);
     await activity(tx, 'client', t.clientId!, u.id, `Trial ${t.referenceNo} activated: Day 1 ${start}, Day 14 ${trialDay(start!, 14)}, Day 15 report ${trialDay(start!, 15)}, decision deadline ${decisionDeadline(start!)}`, 'trial');
     await audit(tx, u.id, 'trials.activated', 'trial', t.id, { start, agreementRef: t.agreementRef, agreementVersion: t.agreementVersion, verifiedUsd: String(t.verifiedUsd), paymentRef: t.paymentRef, projectId: project.id, capacityOverride: t.capacityOverride }, req.ip);
     return r;
@@ -755,7 +771,10 @@ campaignsRouter.post('/trials/:id/conversion/activate', route(async (req, res) =
     await tx.client.update({ where: { id: t.clientId! }, data: { status: 'Active', billingType: 'Recurring' } });
     const won = await stageFor(tx, 'Won');
     await tx.lead.update({ where: { id: t.leadId }, data: { campaignStatus: 'Won', ...(won ? { stageId: won } : {}), nextFollowUpAt: null } });
-    await tx.salesDeal.create({ data: { title: `${t.lead.name} — ${pkg!.name}`, leadId: t.leadId, clientId: t.clientId, ownerUserId: t.salesOwnerId ?? u.id, projectId: project.id, value: t.conversionFee ?? pkg!.price, probability: 100, status: 'Won', closedAt: new Date() } });
+    if (won) await recordStageChange(tx, { leadId: t.leadId, from: t.lead.stageId, to: won, userId: u.id, source: 'trial' });
+    const deal = await tx.salesDeal.create({ data: { title: `${t.lead.name} — ${pkg!.name}`, leadId: t.leadId, clientId: t.clientId, ownerUserId: t.salesOwnerId ?? u.id, projectId: project.id, value: t.conversionFee ?? pkg!.price, probability: 100, status: 'Won', closedAt: new Date() } });
+    // A trial converts only after finance verified the conversion payment.
+    await awardWin(tx, t.leadId, { dealId: deal.id, clientId: t.clientId, value: deal.value, criterion: 'payment_verified', actorId: u.id });
     const r = await tx.trialEnrollment.update({ where: { id: t.id }, data: { status: 'Paid active', convertedAt: new Date(), conversionInvoiceId: inv.id, paidProjectId: project.id } });
     await activity(tx, 'client', t.clientId!, u.id, `Paid client: ${pkg!.name} from ${start} (invoice ${inv.number}). Same client record continues.`, 'trial');
     await audit(tx, u.id, 'trials.converted', 'trial', t.id, { invoice: inv.number, invoiceStatus: inv.status, subscriptionId: sub.id, projectId: project.id, notes: b.notes }, req.ip);
@@ -827,6 +846,7 @@ campaignsRouter.post('/trials/:id/closure/decide', route(async (req, res) => {
       if (t.clientId && !activeSubs && t.client?.status === 'Trial') await tx.client.update({ where: { id: t.clientId }, data: { status: 'Former' } });
       const lost = await stageFor(tx, 'Not interested');
       await tx.lead.update({ where: { id: t.leadId }, data: { campaignStatus: 'Not interested', statusReason: `Trial closed — ${t.closureReason}`, lostReason: `Trial closed — ${t.closureReason}: ${t.closureNotes ?? ''}`.slice(0, 2000), lostAt: dateOnly(todayLocal()), ...(lost ? { stageId: lost } : {}), nextFollowUpAt: null } });
+      if (lost) await recordStageChange(tx, { leadId: t.leadId, from: t.lead.stageId, to: lost, userId: u.id, source: 'trial', reason: t.closureReason });
       await activity(tx, 'client', t.clientId!, u.id, `Trial closed (${t.closureReason}). Final notice ${b.finalNoticeSentOn}. Account action: ${b.accountAction}. No automatic deletion; records archived.`, 'trial');
     } else {
       await tx.trialEnrollment.update({ where: { id: t.id }, data: { status: 'Decision pending', closureNotes: [t.closureNotes, `Closure rejected: ${b.notes}`].filter(Boolean).join('\n') } });

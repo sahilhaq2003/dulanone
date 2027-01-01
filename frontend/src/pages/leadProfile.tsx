@@ -1,25 +1,27 @@
 /**
  * Customer profile — one page with everything about a lead: customer and
- * research details, approval, email & call history, meetings, follow-ups,
+ * research details, sales progress, calling form, email & call history, meetings, follow-ups,
  * requirements, proposals, conversion probability (with history), documents
  * and the full activity timeline. Email (research team) and call (outbound
  * team) activities are recorded here in one shared history.
  */
-import { ReactNode, useRef, useState } from 'react';
+import { ReactNode, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { CalendarClock, CheckCircle2, ChevronDown, ExternalLink, Gauge, Mail, Paperclip, Pencil, Phone, PhoneCall, Plus, Repeat, ShieldCheck, Target, Trash2, User } from 'lucide-react';
-import { RESOURCE_MAP, PROBABILITY_GUIDE, followUpState } from '@dulan/domain';
-import { api, get, post, put, del } from '@/lib/api';
+import { CalendarClock, ExternalLink, Flag, Gauge, Globe, Mail, Pencil, PhoneCall, Plus, Repeat, Target, User } from 'lucide-react';
+import { RESOURCE_MAP, PROBABILITY_GUIDE, followUpState, safeUrl } from '@dulan/domain';
+import { get, post, put, del } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { Badge, Button, Card, Confirm, ErrorState, Field, Input, Modal, PageHeader, Select, Skeleton, TabsBar, TabPanel, Textarea, statusTone } from '@/components/ui';
-import { ResourceForm, RefSelect } from '@/modules/resources/ResourceForm';
+import { ResourceForm } from '@/modules/resources/ResourceForm';
 import { FilesPanel } from '@/modules/shared/FilesPanel';
-import { cn, fmtDate, fmtDateTime, money, toLocalInput, fromLocalInput, today } from '@/lib/utils';
+import { cn, fmtDate, fmtDateTime, money, toLocalInput, fromLocalInput } from '@/lib/utils';
 import { EmailActivities, FileChip } from './research';
 import { RecordDeleteButtons } from '@/modules/resources/ResourcePages';
 import { ConvertDialog } from './sales';
+import { AssignDialog, issuesOf } from '@/modules/sales/parts';
+import { CallCard, CallDialog, CallingForm, CorrectionDialog, LeadHistory, LostDialog, ResearchCard, StagePanel } from '@/modules/sales/LeadSales';
 import { CommBadges, FollowUpActions, FollowUpBadge, fmtFollowUp, OutreachActions, OutreachHistory } from '@/modules/leads/LeadParts';
 
 /* ------------------------------------------------------------------ probability */
@@ -43,7 +45,7 @@ export function ProbabilityInput({ value, onChange, max = 100, label = 'Conversi
 /* ------------------------------------------------------------------ page */
 
 const Info = ({ label, value, wide }: { label: string; value: ReactNode; wide?: boolean }) => <div className={wide ? 'sm:col-span-2' : undefined}><p className="text-xs text-subtle">{label}</p><div className="break-words text-sm">{value || <span className="text-subtle">—</span>}</div></div>;
-const ext = (url?: string | null) => (url ? <a href={/^https?:/.test(url) ? url : `https://${url}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">{url.replace(/^https?:\/\//, '').slice(0, 48)}<ExternalLink className="h-3 w-3" /></a> : null);
+const ext = (url?: string | null) => { const href = safeUrl(url); return href ? <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">{url!.replace(/^https?:\/\//, '').slice(0, 48)}<ExternalLink className="h-3 w-3" /></a> : url || null; };
 
 export function LeadProfile() {
   const { id } = useParams();
@@ -51,18 +53,25 @@ export function LeadProfile() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['lead-profile', id], queryFn: () => get<{ data: any }>(`/sales/leads/${id}/profile`) });
   const [tab, setTab] = useState('overview');
-  const [dlg, setDlg] = useState<null | 'call' | 'meeting' | 'probability' | 'reassign' | 'edit' | 'stage'>(null);
+  const [dlg, setDlg] = useState<null | 'call' | 'meeting' | 'probability' | 'reassign' | 'edit' | 'lost' | 'correct'>(null);
   const [removeCall, setRemoveCall] = useState<any | null>(null);
+  const [voiding, setVoiding] = useState<'contact' | 'win' | null>(null);
   const { me, can } = useAuth();
   if (q.isError) return <ErrorState error={q.error} retry={() => q.refetch()} />;
   const d = q.data?.data;
   if (!d) return <div className="space-y-3"><Skeleton className="h-10 w-80" /><Skeleton className="h-28" /><Skeleton className="h-96" /></div>;
   const l = d.lead, r = d.research;
-  const refresh = () => { q.refetch(); for (const key of [['r', 'leads'], ['pipeline'], ['my-leads'], ['research'], ['role-dashboard']]) qc.invalidateQueries({ queryKey: key }); };
+  const refresh = () => { q.refetch(); for (const key of [['r', 'leads'], ['pipeline'], ['my-leads'], ['research'], ['role-dashboard'], ['sales-performance'], ['follow-ups']]) qc.invalidateQueries({ queryKey: key }); };
   const prob = l.winProbability ?? 0;
   const closed = l.stage.isWon || l.stage.isLost;
   const overdue = !closed && followUpState(l) === 'overdue';
   const intake = (l.intakeData ?? {}) as Record<string, string>;
+  const move = async (key: string) => {
+    if (key === 'lost') return setDlg('lost');
+    try { const x = await post<{ data: { firstContact: boolean } }>(`/sales/leads/${l.id}/stage`, { stageKey: key }); toast.success(x.data.firstContact ? 'Moved to Contacted. The contact counts toward the target.' : 'Stage changed'); } catch (e) { toast.error(issuesOf(e).join(' ')); }
+    refresh();
+  };
+  const site = safeUrl(r?.website), source = safeUrl(r?.sourceUrls?.[0]);
   return (
     <div className="space-y-4">
       <PageHeader
@@ -73,15 +82,15 @@ export function LeadProfile() {
           <RecordDeleteButtons resource="leads" record={l} after="/sales/pipeline" />
           {d.can.logCall && <Button size="sm" variant="outline" onClick={() => setDlg('call')}><PhoneCall className="h-4 w-4" />Add call activity</Button>}
           {d.can.logEmail && <Button size="sm" variant="outline" onClick={() => setTab('emails')}><Mail className="h-4 w-4" />Add email activity</Button>}
-          {d.can.edit && !l.stage.isWon && <Button size="sm" variant="outline" onClick={() => setDlg('stage')}>Change stage</Button>}
-          {d.can.reassign && <Button size="sm" variant="outline" onClick={() => setDlg('reassign')}><Repeat className="h-4 w-4" />Reassign</Button>}
-          {l.clientId ? <Link to={`/clients/${l.clientId}`}><Button size="sm" variant="outline">Open client</Button></Link> : d.can.convert && !l.stage.isLost && <ConvertButton lead={l} onDone={(pid) => nav(`/projects/${pid}`)} />}
+          {d.can.correct && !l.stage.isWon && <Button size="sm" variant="outline" onClick={() => setDlg('correct')}>Correct stage</Button>}
+          {d.can.reassign && <Button size="sm" variant="outline" onClick={() => setDlg('reassign')}><Repeat className="h-4 w-4" />{l.ownerId ? 'Reassign' : 'Assign'}</Button>}
+          {l.clientId ? <Link to={`/clients/${l.clientId}`}><Button size="sm" variant="outline">Open client</Button></Link> : d.can.convert && d.nextStages.includes('won') && <ConvertButton lead={l} onDone={(pid) => nav(`/projects/${pid}`)} />}
         </div>}
       />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryCard icon={<User />} label="Assigned employee" value={l.ownerId ? d.names[l.ownerId] : 'Unassigned'} hint={l.assignedAt ? `since ${fmtDate(l.assignedAt)}` : undefined} />
-        <SummaryCard icon={l.commMethod === 'email' ? <Mail /> : <Phone />} label="Communication method" value={l.commMethod === 'email' ? 'Email — Lead Research Team' : l.commMethod === 'outbound' ? 'Phone — Outbound Team' : '—'} />
+        <SummaryCard icon={<Flag />} label="Priority" value={d.can.prioritise ? <Select aria-label="Lead priority" value={l.priority ?? ''} onChange={async (e) => { try { await put(`/sales/leads/${l.id}/details`, { priority: e.target.value || null }); toast.success('Priority updated'); refresh(); } catch (x) { toast.error((x as Error).message); } }}><option value="">None</option>{['High', 'Medium', 'Low'].map((x) => <option key={x}>{x}</option>)}</Select> : l.priority ?? 'None'} />
         <SummaryCard icon={<CalendarClock />} label="Next follow-up" value={l.nextFollowUpAt ? fmtFollowUp(l.nextFollowUpAt) : 'Not scheduled'} tone={overdue ? 'danger' : undefined} hint={<><FollowUpBadge lead={l} closed={closed} />{!l.nextFollowUpAt && l.followUpClosedAt && <span className="block">{fmtDateTime(l.followUpClosedAt)}{l.followUpClosedById ? ` by ${d.names[l.followUpClosedById] ?? '—'}` : ''}</span>}{d.can.edit && !closed && <FollowUpActions lead={l} onDone={refresh} />}</>} />
         <button type="button" disabled={!d.can.edit} onClick={() => setDlg('probability')} className="rounded-lg border border-border bg-surface p-3 text-left transition-colors enabled:hover:border-primary/40">
           <p className="flex items-center gap-1.5 text-xs text-subtle"><Gauge className="h-4 w-4" />Conversion probability</p>
@@ -91,19 +100,21 @@ export function LeadProfile() {
         </button>
       </div>
 
+      <StagePanel d={d} onMove={move} onCall={() => setDlg('call')} onForm={() => setTab('form')} />
+
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface p-3">
-        <p className="flex flex-wrap items-center gap-2 text-sm"><span className="text-subtle">Campaign</span><b className="font-medium">{d.campaign?.name ?? 'No campaign'}</b><CommBadges comm={d.comm} /></p>
+        <p className="flex flex-wrap items-center gap-2 text-sm"><span className="text-subtle">Campaign</span><b className="font-medium">{d.campaign?.name ?? 'No campaign'}</b><CommBadges comm={d.comm} />{site && <a href={site} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline"><Globe className="h-4 w-4" aria-hidden />Website</a>}{source && <a href={source} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline"><ExternalLink className="h-4 w-4" aria-hidden />Source URL</a>}<button type="button" className="text-primary hover:underline" onClick={() => setTab('timeline')}>Activity history</button></p>
         {d.can.edit && <OutreachActions basePath={`/sales/leads/${l.id}`} whatsapp={r?.whatsapp || intake.whatsapp || l.phone} comm={d.comm} onChange={refresh} />}
       </div>
 
       <TabsBar value={tab} onChange={setTab} tabs={[
-        { value: 'overview', label: 'Customer & research' }, { value: 'outreach', label: `Communication (${d.communications.length})` }, { value: 'emails', label: `Emails (${d.emails.length})` }, { value: 'calls', label: `Calls (${d.calls.length})` },
+        { value: 'overview', label: 'Customer & research' }, { value: 'form', label: 'Calling form' }, { value: 'history', label: 'Sales history' }, { value: 'outreach', label: `Communication (${d.communications.length})` }, { value: 'emails', label: `Emails (${d.emails.length})` }, { value: 'calls', label: `Calls (${d.calls.length})` },
         { value: 'meetings', label: `Meetings & follow-ups (${d.meetings.length})` }, { value: 'requirements', label: 'Requirements & proposals' }, { value: 'probability', label: 'Probability history' },
         { value: 'documents', label: 'Documents' }, { value: 'timeline', label: 'Timeline' },
       ]}>
         <TabPanel value="overview">
-          <div className="grid gap-4 xl:grid-cols-3">
-            <Card title="Customer information" className="xl:col-span-2" actions={d.can.edit && <Button size="sm" variant="ghost" onClick={() => setDlg('edit')}><Pencil className="h-4 w-4" />Edit</Button>}>
+          <div className="grid gap-4 xl:grid-cols-2">
+            <Card title="Customer information" actions={d.can.edit && <Button size="sm" variant="ghost" onClick={() => setDlg('edit')}><Pencil className="h-4 w-4" />Edit</Button>}>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Info label="Company" value={l.name} /><Info label="Industry / business type" value={[r?.industry, l.businessType].filter(Boolean).join(' · ')} />
                 <Info label="Contact person" value={l.contactPerson} /><Info label="Designation" value={l.jobTitle} />
@@ -114,23 +125,12 @@ export function LeadProfile() {
                 <Info label="Campaign" value={d.campaign?.name} /><Info label="Source / track" value={[l.source, l.salesTrack].filter(Boolean).join(' · ')} />
               </div>
             </Card>
-            <Card title={<span className="flex items-center gap-1.5"><ShieldCheck className="h-4 w-4" />Approval</span>}>
-              {l.approvedAt ? <div className="space-y-2 text-sm">
-                <Info label="Approved by" value={d.names[l.approvedById]} /><Info label="Approved on" value={fmtDateTime(l.approvedAt)} /><Info label="Remarks" value={l.approvalRemarks} />
-                {r && <><Info label="Researched by" value={d.names[r.researcherId]} /><Info label="Researcher recommended" value={r.recommendedMethod === 'email' ? 'Email communication' : r.recommendedMethod === 'outbound' ? 'Outbound team' : '—'} /><Link to={`/research/${r.id}`} className="text-xs text-primary hover:underline">Open research {r.referenceNo} →</Link></>}
-              </div> : <p className="text-sm text-subtle">This lead was not created through the research approval workflow.</p>}
-            </Card>
-            {r && (
-              <Card title="Business research" className="xl:col-span-3">
-                <div className="grid gap-3 md:grid-cols-2">
-                  {[['Business description', r.description], ['Existing digital presence', r.digitalPresence], ['Identified business problems', r.problems], ['Potential business opportunities', r.opportunities], ['Competitor information', r.competitors], ['Research findings', r.findings]].map(([k, v]) => <Expandable key={k} title={k} text={v} />)}
-                </div>
-                <div className="mt-3 flex flex-wrap gap-1.5">{(r.services ?? []).map((s: string) => <Badge key={s} tone="primary">{s}</Badge>)}</div>
-                {r.files?.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{r.files.map((f: any) => <FileChip key={f.id} f={f} />)}</div>}
-              </Card>
-            )}
+            <ResearchCard d={d} />
           </div>
         </TabPanel>
+
+        <TabPanel value="form"><CallingForm d={d} onSaved={refresh} /></TabPanel>
+        <TabPanel value="history"><LeadHistory d={d} onVoid={setVoiding} /></TabPanel>
 
         <TabPanel value="outreach">
           <div className="grid gap-4 lg:grid-cols-2">
@@ -149,23 +149,10 @@ export function LeadProfile() {
         <TabPanel value="calls">
           {d.can.logCall && <Button size="sm" className="mb-3" onClick={() => setDlg('call')}><Plus className="h-4 w-4" />Add call activity</Button>}
           {!d.calls.length ? <Empty text="No calls recorded yet." /> : <div className="space-y-2">{d.calls.map((c: any) => (
-            <article key={c.id} className="rounded-lg border border-border p-3 text-sm">
-              <div className="flex flex-wrap items-start justify-between gap-2"><p className="font-medium">{fmtDateTime(c.callAt)} · {c.duration} min{c.contactPerson ? ` · ${c.contactPerson}` : ''}</p><span className="flex items-center gap-1"><Badge tone={statusTone(c.outcome)}>{c.outcome ?? '—'}</Badge>{d.can.logCall && (c.userId === me?.id || can('admin.delete') || can('sales.calls.review')) && <Button size="icon" variant="ghost" className="text-danger" aria-label="Delete call record" onClick={() => setRemoveCall(c)}><Trash2 className="h-4 w-4" /></Button>}</span></div>
-              <p className="text-xs text-subtle">by {c.user ?? '—'}</p>
-              <div className="mt-1.5 grid gap-1 text-xs sm:grid-cols-2">
-                {c.customerResponse && <p><b>Response:</b> {c.customerResponse}</p>}{c.requirements && <p><b>Requirements:</b> {c.requirements}</p>}
-                {c.objections && <p><b>Objections:</b> {c.objections}</p>}{c.followUpDate && <p><b>Next follow-up:</b> {fmtDate(c.followUpDate)}</p>}
-                {(c.remarks ?? c.notes) && <p className="sm:col-span-2"><b>Remarks:</b> {c.remarks ?? c.notes}</p>}
-              </div>
-              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-                {c.recordingConfirmed ? <Badge tone="success"><CheckCircle2 className="mr-1 h-3 w-3" aria-hidden />Recording on OneDrive</Badge> : <Badge tone="warning">Recording not confirmed</Badge>}
-                {c.recordingUrl && <a href={c.recordingUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline"><ExternalLink className="h-3.5 w-3.5" />Open recording</a>}
-                {(c.files ?? []).map((f: any) => <FileChip key={f.id} f={f} />)}
-              </div>
-            </article>
+            <CallCard key={c.id} c={c} canEdit={d.can.logCall && (c.userId === me?.id || can('sales.calls.review'))} onChange={refresh} onRemove={d.can.logCall && (c.userId === me?.id || d.can.correct || can('admin.delete') || can('sales.calls.review')) ? () => setRemoveCall(c) : undefined} />
           ))}</div>}
-          <Confirm open={!!removeCall} onOpenChange={(o) => !o && setRemoveCall(null)} danger confirmLabel="Delete" title="Delete this call record?" body="The call is removed from the lead history. A copy stays in the Activity Log."
-            onConfirm={async () => { try { await del(`/sales/leads/${l.id}/calls/${removeCall.id}`); toast.success('Call record deleted'); refresh(); } catch (e) { toast.error((e as Error).message); throw e; } }} />
+          <Confirm open={!!removeCall} onOpenChange={(o) => !o && setRemoveCall(null)} danger requireReason confirmLabel="Void call" title="Void this call record?" body="The call stays in the history, marked as void, and no longer counts."
+            onConfirm={async (reason) => { await del(`/sales/leads/${l.id}/calls/${removeCall.id}?reason=${encodeURIComponent(reason)}`); toast.success('Call voided'); refresh(); }} />
         </TabPanel>
 
         <TabPanel value="meetings">
@@ -210,11 +197,14 @@ export function LeadProfile() {
         </TabPanel>
       </TabsBar>
 
-      <CallDialog open={dlg === 'call'} onOpenChange={(o) => !o && setDlg(null)} lead={l} outcomes={d.callOutcomes} onDone={() => { setDlg(null); refresh(); }} />
+      <CallDialog open={dlg === 'call'} onOpenChange={(o) => !o && setDlg(null)} lead={l} onDone={() => { setDlg(null); refresh(); }} />
       <MeetingDialog open={dlg === 'meeting'} onOpenChange={(o) => !o && setDlg(null)} lead={l} onDone={() => { setDlg(null); refresh(); }} />
       <ProbabilityDialog open={dlg === 'probability'} onOpenChange={(o) => !o && setDlg(null)} lead={l} onDone={() => { setDlg(null); refresh(); }} />
-      <ReassignDialog open={dlg === 'reassign'} onOpenChange={(o) => !o && setDlg(null)} lead={l} onDone={() => { setDlg(null); refresh(); }} />
-      <StageDialog open={dlg === 'stage'} onOpenChange={(o) => !o && setDlg(null)} lead={l} stages={d.stages} onDone={() => { setDlg(null); refresh(); }} />
+      <AssignDialog open={dlg === 'reassign'} onOpenChange={(o) => !o && setDlg(null)} rows={[{ leadId: l.id, researchId: r?.id, ownerId: l.ownerId, name: l.name }]} onDone={refresh} />
+      <LostDialog open={dlg === 'lost'} onOpenChange={(o) => !o && setDlg(null)} lead={l} onDone={() => { setDlg(null); refresh(); }} />
+      <CorrectionDialog open={dlg === 'correct'} onOpenChange={(o) => !o && setDlg(null)} lead={l} onDone={() => { setDlg(null); refresh(); }} />
+      <Confirm open={!!voiding} onOpenChange={(o) => !o && setVoiding(null)} danger requireReason confirmLabel="Void" title={voiding === 'win' ? 'Void this win?' : 'Void this first contact?'} body={voiding === 'win' ? 'The win no longer counts. Client, project, invoices and payments are not changed.' : 'The contact no longer counts toward the target. The calls and the form stay in the history.'}
+        onConfirm={async (reason) => { await post(`/sales/leads/${l.id}/void`, { kind: voiding, reason }); toast.success('Correction saved'); refresh(); }} />
       <Modal open={dlg === 'edit'} onOpenChange={(o) => !o && setDlg(null)} title="Edit lead details" wide>
         <ResourceForm def={RESOURCE_MAP.leads!} record={l} onCancel={() => setDlg(null)} onSaved={() => { setDlg(null); refresh(); toast.success('Saved'); }} />
       </Modal>
@@ -232,18 +222,6 @@ function SummaryCard({ icon, label, value, hint, tone, action }: { icon: ReactNo
     </div>
   );
 }
-function Expandable({ title, text }: { title: string; text?: string | null }) {
-  const [open, setOpen] = useState(false);
-  const long = (text ?? '').length > 220;
-  return (
-    <div className="rounded-md border border-border p-3">
-      <p className="text-xs font-semibold text-subtle">{title}</p>
-      <p className={cn('mt-1 whitespace-pre-wrap break-words text-sm', !open && long && 'line-clamp-4')}>{text || <span className="text-subtle">—</span>}</p>
-      {long && <button type="button" onClick={() => setOpen(!open)} className="mt-1 inline-flex items-center gap-0.5 text-xs text-primary">{open ? 'Show less' : 'Show more'}<ChevronDown className={cn('h-3 w-3', open && 'rotate-180')} /></button>}
-    </div>
-  );
-}
-
 function RequirementsCard({ lead, canEdit, onDone }: { lead: any; canEdit: boolean; onDone: () => void }) {
   const [v, setV] = useState(lead.requirements ?? '');
   const [busy, setBusy] = useState(false);
@@ -252,53 +230,6 @@ function RequirementsCard({ lead, canEdit, onDone }: { lead: any; canEdit: boole
       <Textarea value={v} disabled={!canEdit} onChange={(e) => setV(e.target.value)} className="min-h-[160px]" />
       {canEdit && <Button size="sm" className="mt-2" loading={busy} disabled={v === (lead.requirements ?? '')} onClick={async () => { setBusy(true); try { await put(`/sales/leads/${lead.id}/details`, { requirements: v || null }); toast.success('Requirements saved'); onDone(); } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); } }}>Save requirements</Button>}
     </Card>
-  );
-}
-
-function CallDialog({ open, onOpenChange, lead, outcomes, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; lead: any; outcomes: string[]; onDone: () => void }) {
-  const [f, setF] = useState({ callAt: toLocalInput(new Date().toISOString()), contactPerson: lead.contactPerson ?? '', duration: '5', outcome: 'Answered', customerResponse: '', requirements: '', objections: '', followUpDate: '', remarks: '', recordingUrl: '', recordingConfirmed: false });
-  const [files, setFiles] = useState<File[]>([]);
-  const fileInput = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Add call activity" wide footer={<><Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={busy} onClick={async () => {
-      setBusy(true);
-      try {
-        const saved = await post<{ data: { id: number } }>(`/sales/leads/${lead.id}/calls`, { ...f, callAt: fromLocalInput(f.callAt), duration: Number(f.duration) || 0, contactPerson: f.contactPerson || null, customerResponse: f.customerResponse || null, requirements: f.requirements || null, objections: f.objections || null, followUpDate: f.followUpDate || null, remarks: f.remarks || null, recordingUrl: f.recordingUrl.trim() || null });
-        if (files.length) {
-          const fd = new FormData(); fd.set('entityType', 'sales_call'); fd.set('entityId', String(saved.data.id)); files.forEach((x) => fd.append('files', x));
-          try { await api('/files', { method: 'POST', body: fd }); } catch (e) { toast.error(`Call recorded, but the attachments failed: ${(e as Error).message}`); onDone(); return; }
-        }
-        toast.success(files.length ? `Call recorded with ${files.length} attachment(s)` : 'Call recorded'); setFiles([]); onDone();
-      }
-      catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
-    }}>Save call</Button></>}>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Call date & time" required><Input type="datetime-local" value={f.callAt} onChange={(e) => setF({ ...f, callAt: e.target.value })} /></Field>
-        <Field label="Contact person"><Input value={f.contactPerson} onChange={(e) => setF({ ...f, contactPerson: e.target.value })} /></Field>
-        <Field label="Call duration (minutes)"><Input type="number" min={0} value={f.duration} onChange={(e) => setF({ ...f, duration: e.target.value })} /></Field>
-        <Field label="Call outcome" required><Select value={f.outcome} onChange={(e) => setF({ ...f, outcome: e.target.value })}>{outcomes.map((o) => <option key={o}>{o}</option>)}</Select></Field>
-        <div className="sm:col-span-2"><Field label="Customer response"><Textarea value={f.customerResponse} onChange={(e) => setF({ ...f, customerResponse: e.target.value })} className="min-h-[60px]" /></Field></div>
-        <Field label="Customer requirements"><Textarea value={f.requirements} onChange={(e) => setF({ ...f, requirements: e.target.value })} className="min-h-[60px]" /></Field>
-        <Field label="Customer objections"><Textarea value={f.objections} onChange={(e) => setF({ ...f, objections: e.target.value })} className="min-h-[60px]" /></Field>
-        <Field label="Next follow-up date"><Input type="date" value={f.followUpDate} min={today()} onChange={(e) => setF({ ...f, followUpDate: e.target.value })} /></Field>
-        <Field label="Remarks"><Input value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
-        <div className="sm:col-span-2"><Field label="Screenshots & call recordings" help="Call duration screenshots, call recordings (MP3, M4A, WAV, OGG) or other evidence — up to 10 files">
-          <div>
-            <input ref={fileInput} type="file" multiple accept="image/*,audio/*,video/mp4,.pdf,.m4a,.mp3,.wav,.ogg" className="sr-only" onChange={(e) => { setFiles([...files, ...Array.from(e.target.files ?? [])].slice(0, 10)); if (fileInput.current) fileInput.current.value = ''; }} />
-            <Button type="button" variant="outline" size="sm" onClick={() => fileInput.current?.click()}><Paperclip className="h-4 w-4" />Add attachments</Button>
-            {files.length > 0 && <ul className="mt-2 space-y-1">{files.map((x, i) => (
-              <li key={i} className="flex items-center justify-between gap-2 rounded-md border border-border px-2 py-1 text-sm"><span className="truncate">{x.name} <span className="text-xs text-subtle">{x.size >= 1048576 ? `${(x.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(x.size / 1024))} KB`}</span></span><button type="button" className="text-subtle hover:text-danger" aria-label={`Remove ${x.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button></li>
-            ))}</ul>}
-          </div>
-        </Field></div>
-        <div className="sm:col-span-2"><Field label="OneDrive recording link" help="Paste the OneDrive link to the call recording"><Input type="url" placeholder="https://…sharepoint.com/… or https://1drv.ms/…" value={f.recordingUrl} onChange={(e) => setF({ ...f, recordingUrl: e.target.value })} /></Field></div>
-        <label className={cn('flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm sm:col-span-2', f.recordingConfirmed ? 'border-success/50 bg-success/5' : 'border-border')}>
-          <input type="checkbox" className="mt-0.5 h-4 w-4" checked={f.recordingConfirmed} onChange={(e) => setF({ ...f, recordingConfirmed: e.target.checked })} />
-          <span><b>I have added the call recording to OneDrive</b><span className="block text-xs text-subtle">Tick to confirm the recording of this call is saved in the OneDrive folder.</span></span>
-        </label>
-      </div>
-    </Modal>
   );
 }
 
@@ -329,40 +260,6 @@ function ProbabilityDialog({ open, onOpenChange, lead, onDone }: { open: boolean
         <ProbabilityInput value={v} onChange={setV} max={lead.stage.isWon ? 100 : 95} />
         <Field label="Reason for the change" required><Textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Customer confirmed budget and asked for a proposal" /></Field>
         <details className="text-xs text-subtle"><summary className="cursor-pointer">Probability guide</summary><ul className="mt-1 grid grid-cols-2 gap-x-4">{PROBABILITY_GUIDE.map((g) => <li key={g.pct}><b>{g.pct}%</b> {g.label}</li>)}</ul></details>
-      </div>
-    </Modal>
-  );
-}
-
-function ReassignDialog({ open, onOpenChange, lead, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; lead: any; onDone: () => void }) {
-  const [owner, setOwner] = useState<number | null>(lead.ownerId);
-  const [method, setMethod] = useState(lead.commMethod ?? 'outbound');
-  const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Reassign lead" description="Move the lead to another employee or communication team. The full customer history stays with the lead."
-      footer={<><Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={busy} disabled={!owner || reason.trim().length < 3} onClick={async () => { setBusy(true); try { await post(`/sales/leads/${lead.id}/reassign`, { ownerId: owner, commMethod: method, reason }); toast.success('Lead reassigned — employee notified'); onDone(); } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); } }}>Reassign</Button></>}>
-      <div className="space-y-3">
-        <Field label="Communication method"><Select value={method} onChange={(e) => setMethod(e.target.value)}><option value="email">Email — Lead Research Team</option><option value="outbound">Telephone — Outbound Sales Team</option></Select></Field>
-        <Field label="Employee" required><RefSelect resource="users" value={owner} onChange={setOwner} /></Field>
-        <Field label="Reason" required><Textarea value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
-      </div>
-    </Modal>
-  );
-}
-
-function StageDialog({ open, onOpenChange, lead, stages, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; lead: any; stages: any[]; onDone: () => void }) {
-  const [stageId, setStageId] = useState<number>(lead.stageId);
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const target = stages.find((s) => s.id === stageId);
-  return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Change pipeline stage" description="Every stage change is recorded in the activity history."
-      footer={<><Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={busy} disabled={stageId === lead.stageId || (target?.isLost && note.trim().length < 3)} onClick={async () => { setBusy(true); try { await post(`/sales/leads/${lead.id}/stage`, { stageId, lostReason: target?.isLost ? note : undefined, note: note || undefined }); toast.success(`Moved to ${target?.name}`); onDone(); } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); } }}>Save</Button></>}>
-      <div className="space-y-3">
-        <Field label="Stage"><Select value={stageId} onChange={(e) => setStageId(Number(e.target.value))}>{stages.filter((s) => !s.isWon).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></Field>
-        <Field label={target?.isLost ? 'Reason (required)' : 'Note'}><Textarea value={note} onChange={(e) => setNote(e.target.value)} /></Field>
-        <p className="flex items-start gap-1.5 text-xs text-subtle"><CheckCircle2 className="mt-0.5 h-3.5 w-3.5" />“Converted” is set with the Convert action once the paid agreement is in place.</p>
       </div>
     </Modal>
   );

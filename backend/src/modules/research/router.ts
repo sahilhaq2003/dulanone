@@ -1,39 +1,40 @@
 /**
- * Lead research → approval → sales pipeline.
+ * Lead research → assignment → sales pipeline.
  *
- * The Lead Research Executive researches a business, sends and records the
- * introductory email (replies optional), recommends the communication method
- * and submits. Any user holding `leads.approve` (role-based — e.g. Marketing
- * Manager, Director, Super Admin) can approve independently, reject or request
- * corrections. Approval creates exactly one pipeline lead (or links an existing
- * one) in a transaction, moves the email history onto it, assigns the chosen
- * employee and records who approved, when and why.
+ * A researcher records a business with its sources. The server checks the
+ * mandatory details and looks for the same business before saving; the lead is
+ * then immediately available for assignment. There is no approval: assigning a
+ * lead is the only step that puts it in the Sales Pipeline. Records from the
+ * former approval process keep their approval information.
  */
 import { Router } from 'express';
 import { z } from 'zod';
-import { COMMUNICATION_METHODS, COMMUNICATION_STATUSES, followUpAnyTimeToday, REFERENCE_PREFIXES, RESEARCH_SERVICES, EMAIL_REPLY_STATUSES } from '@dulan/domain';
-import { prisma, route, intParam, notFound, badRequest, forbidden, unprocessable, conflict, Prisma } from '../../lib/core.js';
-import { audit, activity, nextNumber, notify, usersWithPermission, emitToUser } from '../../lib/services.js';
-import { currentUser, can, scope, staffOnly, AuthUser, invalidatePrincipal } from '../../middleware/auth.js';
-import { communicationHistory, communicationSummaries, notifyOwnerChange, recordCommunication } from '../leads/service.js';
-import { findDuplicates, userNames, campaignAccessWhere } from '../campaigns/service.js';
+import { COMMUNICATION_METHODS, COMMUNICATION_STATUSES, RESEARCH_SERVICES, EMAIL_REPLY_STATUSES, SOURCE_PLATFORMS, OPPORTUNITY_FLAGS, MAIN_STAGES, PLACEHOLDER_NAME, researchIssues, stringList, addDays } from '@dulan/domain';
+import { prisma, route, intParam, notFound, badRequest, forbidden, unprocessable, AppError, Prisma, Tx } from '../../lib/core.js';
+import { audit, activity, diff, nextNumber, notify } from '../../lib/services.js';
+import { currentUser, can, scope, staffOnly, AuthUser } from '../../middleware/auth.js';
+import { communicationHistory, communicationSummaries, recordCommunication } from '../leads/service.js';
+import { userNames, campaignAccessWhere } from '../campaigns/service.js';
+import { assertAssign, assignResearch, AssignResult, businessDuplicates, canAssign, canViewAllResearch, DuplicateMatch, notifyAssignments, rejectIssues, researchKeys, salesperson, TX_OPTIONS } from '../sales/service.js';
 
 export const researchRouter = Router();
 researchRouter.use('/research', staffOnly);
 
 const txt = (max = 8000) => z.string().max(max).nullish();
 const url = z.string().trim().max(500).nullish();
-const isApprover = (u: AuthUser) => can(u, 'leads.approve');
-const isReviewer = (u: AuthUser) => isApprover(u) || can(u, 'research.review');
-function assertAccess(u: AuthUser) { if (!can(u, 'research.prospects') && !isReviewer(u)) throw forbidden(); }
-const EDITABLE = ['Draft', 'Corrections Requested'];
+const isReviewer = (u: AuthUser) => canViewAllResearch(u) || can(u, 'leads.approve');
+function assertAccess(u: AuthUser) { if (!can(u, 'research.prospects') && !can(u, 'research.create') && !isReviewer(u)) throw forbidden(); }
 
+const LEAD_INFO = { select: { id: true, referenceNo: true, ownerId: true, assignedAt: true, assignedById: true, stage: { select: { key: true, name: true } } } } as const;
 async function load(u: AuthUser, id: number) {
   assertAccess(u);
-  const r = await prisma.leadResearch.findUnique({ where: { id }, include: { emails: { orderBy: { sentAt: 'asc' } }, lead: { select: { id: true, referenceNo: true, ownerId: true, stage: { select: { name: true } } } } } });
+  const r = await prisma.leadResearch.findUnique({ where: { id }, include: { emails: { orderBy: { sentAt: 'asc' } }, lead: LEAD_INFO, linkedLead: LEAD_INFO } });
   if (!r || (r.researcherId !== u.id && !isReviewer(u))) throw notFound('Research not found.');
   return r;
 }
+type Loaded = Awaited<ReturnType<typeof load>>;
+const leadOf = (r: Pick<Loaded, 'lead' | 'linkedLead'>) => r.lead ?? r.linkedLead;
+const canEditResearch = (u: AuthUser, r: { researcherId: number; status: string }) => r.status !== 'Rejected' && ((r.researcherId === u.id && can(u, 'research.create')) || can(u, 'research.edit'));
 
 /** File access for research attachments and email evidence. */
 export async function canAccessResearchFile(u: AuthUser, entityType: string, entityId: number, write = false): Promise<boolean> {
@@ -49,112 +50,200 @@ export async function canAccessResearchFile(u: AuthUser, entityType: string, ent
     if (write && e.userId === u.id) return true;
   }
   if (isReviewer(u)) return true;
-  if (research?.researcherId === u.id) return !write || EDITABLE.includes(research.status) || entityType === 'email_activity';
+  if (research?.researcherId === u.id) return !write || canEditResearch(u, research) || entityType === 'email_activity';
   const owner = leadOwner ?? research?.lead?.ownerId ?? null;
   if (owner === u.id) return true;
   // Staff who can see every lead (e.g. sales managers) may view the evidence, not change it.
   return !write && scope(u, 'leads.view') === 'all';
 }
 
+// ------------------------------------------------------------------ list (research dashboard)
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const listQuery = z.object({
+  scope: z.enum(['mine', 'all']).default('mine'), status: z.enum(['unassigned', 'assigned', 'draft', 'rejected']).optional(), researcher: z.coerce.number().int().optional(), industry: z.string().max(120).optional(), location: z.string().max(80).optional(),
+  campaign: z.string().regex(/^(none|\d+)$/).optional(), service: z.string().max(120).optional(), priority: z.enum(['High', 'Medium', 'Low']).optional(), assignedTo: z.string().regex(/^(none|\d+)$/).optional(), stage: z.string().max(40).optional(),
+  comm: z.enum(['whatsapp', 'email', 'contact_form', 'none']).optional(), from: isoDate.optional(), to: isoDate.optional(), q: z.string().max(80).optional(), page: z.coerce.number().int().min(1).default(1), idsOnly: z.enum(['1']).optional(),
+});
+const assignedWhere: Prisma.LeadResearchWhereInput = { OR: [{ lead: { ownerId: { not: null } } }, { linkedLead: { ownerId: { not: null } } }] };
+const eitherLead = (w: Prisma.LeadWhereInput): Prisma.LeadResearchWhereInput => ({ OR: [{ lead: w }, { lead: null, linkedLead: w }] });
+
 researchRouter.get('/research', route(async (req, res) => {
   const u = currentUser(req);
   assertAccess(u);
-  const q = z.object({ scope: z.enum(['mine', 'all']).default('mine'), status: z.string().max(30).optional(), researcher: z.coerce.number().int().optional(), q: z.string().max(80).optional(), page: z.coerce.number().int().min(1).default(1),
-    campaign: z.string().regex(/^(none|\d+)$/).optional(), priority: z.enum(['High', 'Medium', 'Low']).optional(), assignedTo: z.string().regex(/^(none|\d+)$/).optional(),
-    comm: z.enum(['whatsapp', 'email', 'contact_form', 'none']).optional(), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(Object.fromEntries(Object.entries(req.query).filter(([, v]) => v !== '')));
+  const q = listQuery.parse(Object.fromEntries(Object.entries(req.query).filter(([, v]) => v !== '')));
   const all = q.scope === 'all' && isReviewer(u);
-  const where: Prisma.LeadResearchWhereInput[] = [all ? (q.researcher ? { researcherId: q.researcher } : {}) : { researcherId: u.id }];
-  if (q.status) where.push({ status: q.status });
+  const who: Prisma.LeadResearchWhereInput = all ? (q.researcher ? { researcherId: q.researcher } : {}) : { researcherId: u.id };
+  const status: Record<string, Prisma.LeadResearchWhereInput> = { draft: { status: 'Draft' }, rejected: { status: 'Rejected' }, assigned: { AND: [{ status: 'Active' }, assignedWhere] }, unassigned: { status: 'Active', NOT: assignedWhere } };
+  // Other people's drafts are unfinished work and stay with the researcher.
+  const where: Prisma.LeadResearchWhereInput[] = [who, q.status ? status[q.status]! : all ? { OR: [{ status: 'Active' }, { status: 'Draft', researcherId: u.id }] } : { status: { not: 'Rejected' } }];
+  if (q.industry) where.push({ industry: q.industry });
+  if (q.location) where.push({ OR: [{ city: { contains: q.location } }, { district: { contains: q.location } }, { address: { contains: q.location } }] });
   if (q.campaign) where.push({ campaignId: q.campaign === 'none' ? null : Number(q.campaign) });
+  if (q.service) where.push({ services: { array_contains: q.service } });
   if (q.priority) where.push({ priority: q.priority });
-  // The lead's current owner counts, so the filter stays right after a reassignment.
-  if (q.assignedTo) where.push(q.assignedTo === 'none' ? { OR: [{ lead: null }, { lead: { ownerId: null } }] } : { lead: { ownerId: Number(q.assignedTo) } });
-  if (q.from) where.push({ createdAt: { gte: new Date(`${q.from}T00:00:00+05:30`) } });
-  if (q.to) where.push({ createdAt: { lt: new Date(new Date(`${q.to}T00:00:00+05:30`).getTime() + 86_400_000) } });
+  // The lead's current salesperson and stage count, so the filters stay right after a reassignment.
+  if (q.assignedTo) where.push(q.assignedTo === 'none' ? { NOT: assignedWhere } : eitherLead({ ownerId: Number(q.assignedTo) }));
+  if (q.stage) where.push(eitherLead({ stage: { key: q.stage } }));
+  const day = (s: string) => new Date(`${s}T00:00:00+05:30`);
+  // Research date: when the record became complete; older records and drafts use the creation date.
+  if (q.from || q.to) { const r = { ...(q.from ? { gte: day(q.from) } : {}), ...(q.to ? { lt: day(addDays(q.to, 1)) } : {}) }; where.push({ OR: [{ validAt: r }, { validAt: null, createdAt: r }] }); }
   const confirmed = (method: string) => ({ communications: { some: { method, status: 'confirmed' } } });
   if (q.comm === 'email') where.push({ emails: { some: {} } });
   else if (q.comm === 'none') where.push({ emails: { none: {} }, communications: { none: { status: 'confirmed' } } });
   else if (q.comm) where.push(confirmed(q.comm));
-  if (q.q) where.push({ OR: [{ companyName: { contains: q.q } }, { industry: { contains: q.q } }, { contactPerson: { contains: q.q } }, { referenceNo: { contains: q.q } }, { email: { contains: q.q } }, { phone: { contains: q.q } }] });
+  if (q.q) where.push({ OR: ['companyName', 'industry', 'contactPerson', 'referenceNo', 'email', 'phone', 'city'].map((f) => ({ [f]: { contains: q.q } })) });
+  if (q.idsOnly) {
+    // "Select everything that matches the filters" for bulk assignment and reassignment.
+    const rows = await prisma.leadResearch.findMany({ where: { AND: [...where, { status: 'Active' }] }, select: { id: true, companyName: true, lead: { select: { id: true, ownerId: true } }, linkedLead: { select: { id: true, ownerId: true } } }, orderBy: { id: 'desc' }, take: 1001 });
+    res.json({ data: rows.slice(0, 1000).map((r) => ({ id: r.id, companyName: r.companyName, leadId: (r.lead ?? r.linkedLead)?.id ?? null, ownerId: (r.lead ?? r.linkedLead)?.ownerId ?? null })), truncated: rows.length > 1000 });
+    return;
+  }
   const pageSize = 30;
-  const [rows, total, counts] = await Promise.all([
-    prisma.leadResearch.findMany({ where: { AND: where }, include: { _count: { select: { emails: true } }, lead: { select: { id: true, referenceNo: true, ownerId: true } } }, orderBy: { updatedAt: 'desc' }, skip: (q.page - 1) * pageSize, take: pageSize }),
+  const [rows, total, drafts, active, assigned] = await Promise.all([
+    prisma.leadResearch.findMany({ where: { AND: where }, include: { lead: LEAD_INFO, linkedLead: LEAD_INFO }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (q.page - 1) * pageSize, take: pageSize }),
     prisma.leadResearch.count({ where: { AND: where } }),
-    prisma.leadResearch.groupBy({ by: ['status'], where: all ? (q.researcher ? { researcherId: q.researcher } : {}) : { researcherId: u.id }, _count: { _all: true } }),
+    prisma.leadResearch.count({ where: { ...(all ? { researcherId: u.id } : who), status: 'Draft' } }),
+    prisma.leadResearch.count({ where: { ...who, status: 'Active' } }), prisma.leadResearch.count({ where: { AND: [who, status.assigned!] } }),
   ]);
   const [names, comm, campaigns] = await Promise.all([
-    userNames(rows.flatMap((r) => [r.researcherId, r.assignedToId, r.approvedById, r.lead?.ownerId])), communicationSummaries('researchId', rows.map((r) => r.id)),
+    userNames(rows.flatMap((r) => [r.researcherId, leadOf(r)?.ownerId, leadOf(r)?.assignedById])), communicationSummaries('researchId', rows.map((r) => r.id)),
     prisma.salesCampaign.findMany({ where: campaignAccessWhere(u), select: { id: true, name: true }, orderBy: { name: 'asc' } }),
   ]);
   const campaignName = new Map(campaigns.map((c) => [c.id, c.name]));
   res.json({
-    data: rows.map((r) => ({ id: r.id, referenceNo: r.referenceNo, companyName: r.companyName, industry: r.industry, contactPerson: r.contactPerson, status: r.status, priority: r.priority, recommendedMethod: r.recommendedMethod, finalMethod: r.finalMethod, services: r.services, emails: r._count.emails, submittedAt: r.submittedAt, updatedAt: r.updatedAt, researcher: names[r.researcherId] ?? null, comm: comm.get(r.id), campaign: r.campaignId ? campaignName.get(r.campaignId) ?? 'Restricted campaign' : null, assignedTo: (r.lead?.ownerId ?? r.assignedToId) ? names[(r.lead?.ownerId ?? r.assignedToId)!] : null, approvedBy: r.approvedById ? names[r.approvedById] : null, lead: r.lead })),
-    campaigns, total, page: q.page, pages: Math.ceil(total / pageSize),
-    counts: Object.fromEntries(counts.map((c) => [c.status, c._count._all])), approver: isApprover(u), reviewer: isReviewer(u),
+    data: rows.map((r) => {
+      const l = leadOf(r);
+      return {
+        id: r.id, referenceNo: r.referenceNo, companyName: r.companyName, industry: r.industry, businessType: r.businessType, city: r.city, district: r.district, address: r.address, phone: r.phone, services: stringList(r.services), sourcePlatform: r.sourcePlatform, sourceUrls: stringList(r.sourceUrls), priority: r.priority,
+        status: r.status, assignment: r.status !== 'Active' ? null : l?.ownerId ? 'Assigned' : 'Unassigned', legacy: r.legacy, legacyStatus: r.legacyStatus, researchedAt: r.validAt ?? r.createdAt, researcher: names[r.researcherId] ?? null, researcherId: r.researcherId, comm: comm.get(r.id),
+        campaign: r.campaignId ? campaignName.get(r.campaignId) ?? 'Restricted campaign' : null, leadId: l?.id ?? null, leadRef: l?.referenceNo ?? null, ownerId: l?.ownerId ?? null, assignedTo: l?.ownerId ? names[l.ownerId] ?? null : null, assignedAt: l?.ownerId ? l.assignedAt : null, assignedBy: l?.assignedById ? names[l.assignedById] ?? null : null, stage: l?.stage.name ?? null,
+      };
+    }),
+    campaigns, total, page: q.page, pages: Math.ceil(total / pageSize), counts: { drafts, total: active, assigned, unassigned: active - assigned }, reviewer: isReviewer(u),
+    can: { create: can(u, 'research.create'), assign: canAssign(u, false, false), bulkAssign: canAssign(u, true, false), reassign: canAssign(u, false, true), bulkReassign: canAssign(u, true, true) },
   });
 }));
 
-// ------------------------------------------------------------------ lead approvers (super admin)
-/**
- * Super admins choose which roles may approve researched leads. Turning a role
- * on grants `leads.approve` plus `research.review` (needed to open submissions);
- * turning it off removes `leads.approve` only. Same effect as the Roles screen.
- */
-const NON_APPROVER_ROLES = ['super_admin', 'client'];
-function assertSuperAdmin(u: AuthUser) { if (!u.isAdmin || u.kind === 'CLIENT') throw forbidden('Only a super admin can choose lead approvers.'); }
-
-researchRouter.get('/research/approvers', route(async (req, res) => {
-  assertSuperAdmin(currentUser(req));
-  const roles = await prisma.role.findMany({
-    where: { key: { notIn: NON_APPROVER_ROLES } },
-    include: { permissions: { where: { permission: { in: ['leads.approve', '*'] } } }, users: { where: { active: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } } },
-    orderBy: { name: 'asc' },
-  });
-  res.json({ data: roles.map((r) => ({ id: r.id, key: r.key, name: r.name, canApprove: r.permissions.length > 0, users: r.users })) });
-}));
-
-researchRouter.put('/research/approvers/:roleId', route(async (req, res) => {
+/** Services recommended in research come from the service catalogue (plus the values older records use). */
+async function serviceOptions(): Promise<string[]> {
+  const rows = await prisma.service.findMany({ where: { status: 'Active' }, select: { name: true }, orderBy: { name: 'asc' } });
+  return [...new Set([...rows.map((r) => r.name), ...RESEARCH_SERVICES])];
+}
+async function staffWith(...permissions: string[]) {
+  return prisma.user.findMany({ where: { active: true, kind: 'STAFF', AND: permissions.map((p) => ({ role: { permissions: { some: { permission: { in: [p, '*'] } } } } })) }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
+}
+researchRouter.get('/research/options', route(async (req, res) => {
   const u = currentUser(req);
-  assertSuperAdmin(u);
-  const b = z.object({ canApprove: z.boolean() }).parse(req.body);
-  const role = await prisma.role.findUnique({ where: { id: intParam(req.params.roleId) }, include: { users: { select: { id: true } } } });
-  if (!role) throw notFound('Role not found.');
-  if (NON_APPROVER_ROLES.includes(role.key)) throw badRequest(role.key === 'super_admin' ? 'Super admins can always approve.' : 'Client portal users cannot approve leads.');
-  if (b.canApprove) {
-    await prisma.$transaction(['leads.approve', 'research.review'].map((permission) =>
-      prisma.rolePermission.upsert({ where: { roleId_permission: { roleId: role.id, permission } }, create: { roleId: role.id, permission, scope: 'all' }, update: {} })));
-  } else {
-    await prisma.rolePermission.deleteMany({ where: { roleId: role.id, permission: 'leads.approve' } });
+  assertAccess(u);
+  const assigns = canAssign(u, false, false) || canAssign(u, true, false) || canAssign(u, false, true) || canAssign(u, true, true);
+  const [industries, used, services, campaigns, salespeople, researchers, stages] = await Promise.all([
+    prisma.industry.findMany({ select: { name: true }, orderBy: { name: 'asc' } }), prisma.leadResearch.groupBy({ by: ['industry'], where: { industry: { not: null } } }), serviceOptions(),
+    prisma.salesCampaign.findMany({ where: { AND: [{ status: 'Active' }, campaignAccessWhere(u)] }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    assigns || isReviewer(u) ? staffWith('sales.pipeline.view', 'leads.edit') : [], isReviewer(u) ? staffWith('research.prospects') : [], prisma.pipelineStage.findMany({ where: { key: { in: [...MAIN_STAGES] } }, select: { key: true, name: true }, orderBy: { position: 'asc' } }),
+  ]);
+  res.json({ data: { industries: [...new Set([...industries.map((i) => i.name), ...used.map((x) => x.industry!)])].filter(Boolean).sort(), services, campaigns, salespeople, researchers, stages, platforms: SOURCE_PLATFORMS, opportunities: OPPORTUNITY_FLAGS } });
+}));
+
+// ------------------------------------------------------------------ create and edit
+const fields = z.object({
+  campaignId: z.number().int().positive().nullish(), companyName: z.string().trim().max(190).optional(), industry: txt(120), businessType: txt(120), city: txt(120), district: txt(60), address: txt(1000),
+  contactPerson: txt(190), phone: txt(60), whatsapp: txt(60), email: z.string().trim().max(190).nullish(), website: url, facebook: url, instagram: url, linkedin: url, profileUrls: z.array(z.string().trim().max(500)).max(10).optional(),
+  opportunityFlags: z.array(z.enum(OPPORTUNITY_FLAGS)).max(OPPORTUNITY_FLAGS.length).optional(), services: z.array(z.string().trim().min(1).max(190)).max(20).optional(), researchNotes: txt(2000),
+  sourcePlatform: z.enum(SOURCE_PLATFORMS).nullish().or(z.literal('')), sourceUrls: z.array(z.string().trim().max(1000)).max(15).optional(), priority: z.enum(['High', 'Medium', 'Low']).optional(),
+}).strict();
+const control = z.object({ submit: z.boolean().optional(), acknowledgeDuplicates: z.boolean().optional(), duplicateReason: z.string().trim().max(2000).optional() });
+const fullBody = fields.merge(control).strict();
+type Fields = z.infer<typeof fields>;
+
+async function prepare(b: Fields, known: string[] = []): Promise<Prisma.LeadResearchUncheckedUpdateInput> {
+  if (b.services) {
+    const ok = new Set([...(await serviceOptions()), ...known]);
+    const bad = b.services.filter((s) => !ok.has(s));
+    if (bad.length) throw badRequest(`Unknown service: ${bad.join(', ')}.`);
   }
-  role.users.forEach((x) => { invalidatePrincipal(x.id); emitToUser(x.id, 'permissions:changed', { roleId: role.id }); });
-  await audit(prisma, u.id, b.canApprove ? 'research.approver_added' : 'research.approver_removed', 'role', role.id, { role: role.key }, req.ip);
-  res.json({ ok: true });
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(b)) if (v !== undefined) clean[k] = Array.isArray(v) ? [...new Set(v.filter((x) => x !== ''))] : typeof v === 'string' ? v.trim() || null : v;
+  if (b.companyName !== undefined) clean.companyName = b.companyName || PLACEHOLDER_NAME;
+  return clean as Prisma.LeadResearchUncheckedUpdateInput;
+}
+const factsOf = (r: { companyName: string; phone: string | null; whatsapp: string | null; email: string | null; website: string | null; city: string | null; address: string | null; sourceUrls: unknown }) => ({ name: r.companyName === PLACEHOLDER_NAME ? null : r.companyName, phone: r.phone, whatsapp: r.whatsapp, email: r.email, website: r.website, city: r.city, address: r.address, sourceUrls: stringList(r.sourceUrls) });
+
+/** What a researcher may see about a match: enough to recognise it, not another salesperson's customer details. */
+const publicMatch = (m: DuplicateMatch) => ({ kind: m.kind, referenceNo: m.referenceNo, name: m.name, location: m.location, owner: m.owner, status: m.status, strength: m.strength, reasons: m.reasons });
+
+/** One submission at a time, so the same business sent twice at once is caught by the second check. */
+const submissionLock = (tx: Tx) => tx.$queryRaw`SELECT \`key\` FROM settings WHERE \`key\` = 'lock.research.submit' FOR UPDATE`;
+
+/**
+ * Makes a record a valid research lead: required details, then duplicates.
+ * validAt is written once and is the only thing a research target counts.
+ */
+async function submitResearch(u: AuthUser, id: number, c: z.infer<typeof control>, ip?: string, change?: Prisma.LeadResearchUncheckedUpdateInput): Promise<{ id: number; referenceNo: string }> {
+  const blocked: { error: AppError; key: string; matches: DuplicateMatch[] }[] = [];
+  const out = await prisma.$transaction(async (tx) => {
+    await submissionLock(tx);
+    const r = change ? await tx.leadResearch.update({ where: { id }, data: change }) : await tx.leadResearch.findUniqueOrThrow({ where: { id } });
+    if (r.status !== 'Draft') return r;
+    rejectIssues(researchIssues(r), 'RESEARCH_INCOMPLETE');
+    const facts = factsOf(r), keys = researchKeys(facts);
+    const matches = await businessDuplicates(facts, { researchId: r.id }, tx);
+    const confirmed = matches.filter((m) => m.strength === 'confirmed');
+    const fail = (code: string, message: string) => { const error = new AppError(409, code, message, { matches: matches.map(publicMatch), canOverride: can(u, 'research.duplicates.resolve') }); blocked.push({ error, key: keys.phoneKey ?? keys.nameKey ?? String(r.id), matches }); throw error; };
+    if (confirmed.length && !(c.duplicateReason && c.duplicateReason.length >= 5)) fail('DUPLICATE_BUSINESS', `Potential duplicate business found: ${confirmed[0]!.referenceNo} “${confirmed[0]!.name}” (${confirmed[0]!.reasons.join(', ')}).`);
+    if (confirmed.length && !can(u, 'research.duplicates.resolve')) throw forbidden('Only an authorised manager can save a business that already exists.');
+    if (!confirmed.length && matches.length && !c.acknowledgeDuplicates && !c.duplicateReason) fail('POSSIBLE_DUPLICATE', 'A business with the same name already exists. Check that this is a different business before saving.');
+    const now = new Date();
+    await tx.leadResearch.update({ where: { id: r.id }, data: { ...keys, status: 'Active', validAt: r.validAt ?? now, submittedAt: r.submittedAt ?? now, ...(confirmed.length ? { duplicateReason: c.duplicateReason, duplicateById: u.id } : {}) } });
+    await audit(tx, u.id, confirmed.length ? 'research.duplicate_authorised' : 'research.submitted', 'lead_research', r.id, { companyName: r.companyName, ...(confirmed.length ? { reason: c.duplicateReason, matches: confirmed.map((m) => m.referenceNo) } : {}) }, ip);
+    return r;
+  }, TX_OPTIONS).catch(async (e) => {
+    // Written outside the rolled-back transaction; the key keeps repeated attempts for one business a single prevented duplicate.
+    for (const b of blocked) if (b.error === e && b.error.code === 'DUPLICATE_BUSINESS') await audit(prisma, u.id, 'research.duplicate_blocked', 'lead_research', id, { key: b.key, matches: b.matches.slice(0, 5).map((m) => m.referenceNo) }, ip);
+    throw e;
+  });
+  return { id: out.id, referenceNo: out.referenceNo };
+}
+
+researchRouter.post('/research/duplicates', route(async (req, res) => {
+  const u = currentUser(req);
+  assertAccess(u);
+  const b = z.object({ id: z.number().int().positive().optional(), name: z.string().max(190).nullish(), phone: z.string().max(60).nullish(), whatsapp: z.string().max(60).nullish(), email: z.string().max(190).nullish(), website: z.string().max(500).nullish(), city: z.string().max(120).nullish(), address: z.string().max(1000).nullish(), sourceUrls: z.array(z.string().max(1000)).max(15).optional() }).parse(req.body);
+  res.json({ data: (await businessDuplicates(b, { researchId: b.id })).map(publicMatch), canOverride: can(u, 'research.duplicates.resolve') });
 }));
 
 researchRouter.post('/research', route(async (req, res) => {
   const u = currentUser(req);
-  if (!can(u, 'research.prospects') && !isReviewer(u)) throw forbidden();
-  const b = z.object({ companyName: z.string().trim().max(190).optional() }).parse(req.body);
+  if (!can(u, 'research.create')) throw forbidden('You do not have permission to create research leads.');
+  const { submit, acknowledgeDuplicates, duplicateReason, ...b } = fullBody.parse(req.body);
+  const data = await prepare(b);
+  const draft = { ...data, companyName: (data.companyName as string | undefined) ?? PLACEHOLDER_NAME };
+  // A new lead is checked before anything is written: an invalid or duplicate entry leaves no record behind unless it is saved as a draft.
+  if (submit) rejectIssues(researchIssues(draft as never), 'RESEARCH_INCOMPLETE');
   const r = await prisma.$transaction(async (tx) => {
-    const row = await tx.leadResearch.create({ data: { referenceNo: await nextNumber(tx, 'research', 'DP-RS'), researcherId: u.id, companyName: b.companyName || 'New research' } });
+    const row = await tx.leadResearch.create({ data: { ...(draft as Prisma.LeadResearchUncheckedCreateInput), referenceNo: await nextNumber(tx, 'research', 'DP-RS'), researcherId: u.id, status: 'Draft' } });
     await audit(tx, u.id, 'research.created', 'lead_research', row.id, { companyName: row.companyName }, req.ip);
     return row;
   });
-  res.status(201).json({ data: r });
+  if (submit) {
+    try { await submitResearch(u, r.id, { acknowledgeDuplicates, duplicateReason }, req.ip); }
+    catch (e) { await prisma.leadResearch.deleteMany({ where: { id: r.id, status: 'Draft' } }); throw e; }
+  }
+  res.status(201).json({ data: await prisma.leadResearch.findUniqueOrThrow({ where: { id: r.id } }) });
 }));
 
 researchRouter.get('/research/:id', route(async (req, res) => {
   const u = currentUser(req);
   const r = await load(u, intParam(req.params.id));
-  const [files, emailFiles, campaigns] = await Promise.all([
+  const lead = leadOf(r);
+  const [files, emailFiles, campaigns, assignments, communications, summary, services] = await Promise.all([
     prisma.fileObject.findMany({ where: { entityType: 'lead_research', entityId: r.id, deletedAt: null }, select: { id: true, filename: true, mime: true, sizeBytes: true, createdAt: true } }),
     prisma.fileObject.findMany({ where: { entityType: 'email_activity', entityId: { in: r.emails.map((e) => e.id) }, deletedAt: null }, select: { id: true, entityId: true, filename: true, sizeBytes: true } }),
-    prisma.salesCampaign.findMany({ where: { AND: [{ status: 'Active', kind: 'industry' }, campaignAccessWhere(u)] }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.salesCampaign.findMany({ where: { AND: [{ status: 'Active' }, campaignAccessWhere(u)] }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    lead ? prisma.leadAssignment.findMany({ where: { leadId: lead.id }, orderBy: { assignedAt: 'desc' } }) : [],
+    communicationHistory({ researchId: r.id }), communicationSummaries('researchId', [r.id]), serviceOptions(),
   ]);
-  const names = await userNames([r.researcherId, r.assignedToId, r.approvedById, r.reviewedById, ...r.emails.map((e) => e.userId)]);
-  const dup = EDITABLE.includes(r.status) || r.status === 'Pending Approval' ? await findDuplicates({ name: r.companyName, phone: r.phone, email: r.email }) : { leads: [], clients: [] };
-  const own = r.researcherId === u.id;
-  const [communications, summary] = await Promise.all([communicationHistory({ researchId: r.id }), communicationSummaries('researchId', [r.id])]);
+  const employee = await prisma.employee.findUnique({ where: { userId: r.researcherId }, select: { employeeNo: true } });
+  const names = await userNames([r.researcherId, lead?.ownerId, lead?.assignedById, r.approvedById, r.reviewedById, r.duplicateById, ...r.emails.map((e) => e.userId), ...assignments.flatMap((a) => [a.fromUserId, a.toUserId, a.byUserId])]);
   // Keep the saved campaign selectable even when it is no longer active.
   if (r.campaignId && !campaigns.some((c) => c.id === r.campaignId)) {
     const c = await prisma.salesCampaign.findFirst({ where: { AND: [{ id: r.campaignId }, campaignAccessWhere(u)] }, select: { id: true, name: true } });
@@ -162,29 +251,49 @@ researchRouter.get('/research/:id', route(async (req, res) => {
   }
   res.json({
     data: {
-      ...r, files, names, campaigns, duplicates: dup, communications, comm: summary.get(r.id),
+      ...r, lead, linkedLead: undefined, urlKeys: undefined, files, names, campaigns, serviceOptions: services, communications, comm: summary.get(r.id), employeeNo: employee?.employeeNo ?? null, assignment: r.status !== 'Active' ? null : lead?.ownerId ? 'Assigned' : 'Unassigned',
+      issues: r.status === 'Draft' ? researchIssues(r) : [], assignments: assignments.map((a) => ({ id: a.id, at: a.assignedAt, from: a.fromUserId ? names[a.fromUserId] : null, to: a.toUserId ? names[a.toUserId] : null, by: a.byUserId ? names[a.byUserId] : null, reason: a.reason, bulk: a.bulk })),
       emails: r.emails.map((e) => ({ ...e, user: e.userId ? names[e.userId] : null, files: emailFiles.filter((f) => f.entityId === e.id) })),
-      can: { edit: own && EDITABLE.includes(r.status), submit: own && EDITABLE.includes(r.status), approve: isApprover(u) && r.status === 'Pending Approval' && (!own || u.isAdmin), addEmail: (own || isReviewer(u)) && r.status !== 'Rejected', remove: (own && r.status === 'Draft') || can(u, 'admin.delete') },
+      can: { edit: canEditResearch(u, r), remove: (r.researcherId === u.id && r.status === 'Draft') || can(u, 'admin.delete'), assign: r.status === 'Active' && !lead?.ownerId && (canAssign(u, false, false)), reassign: !!lead?.ownerId && canAssign(u, false, true), openLead: !!lead && (lead.ownerId === u.id || scope(u, 'leads.view') === 'all') },
     },
   });
 }));
 
-const fields = z.object({
-  campaignId: z.number().int().positive().nullish(), companyName: z.string().trim().min(1).max(190).optional(), industry: txt(120), businessType: txt(120), address: txt(1000),
-  contactPerson: txt(190), designation: txt(120), phone: txt(60), whatsapp: txt(60), email: z.string().trim().email().max(190).nullish().or(z.literal('')), website: url, facebook: url, instagram: url, linkedin: url,
-  description: txt(), digitalPresence: txt(), problems: txt(), opportunities: txt(), competitors: txt(), findings: txt(),
-  services: z.array(z.enum(RESEARCH_SERVICES)).max(8).optional(), priority: z.enum(['High', 'Medium', 'Low']).optional(),
-  recommendedMethod: z.enum(['email', 'outbound']).nullish(), methodReason: txt(4000),
-}).strict();
-
 researchRouter.put('/research/:id', route(async (req, res) => {
   const u = currentUser(req);
   const r = await load(u, intParam(req.params.id));
-  if (r.researcherId !== u.id) throw forbidden('Only the researcher can edit this research.');
-  if (!EDITABLE.includes(r.status)) throw unprocessable(r.status === 'Pending Approval' ? 'This research is waiting for approval and cannot be changed.' : `This research is ${r.status.toLowerCase()} and cannot be changed.`);
-  const b = fields.parse(req.body);
-  const updated = await prisma.leadResearch.update({ where: { id: r.id }, data: { ...b, email: b.email === '' ? null : b.email, services: b.services as Prisma.InputJsonValue | undefined } });
-  res.json({ data: updated });
+  if (!canEditResearch(u, r)) throw r.status === 'Rejected' ? unprocessable('This research was rejected under the former approval process and is kept as a historical record.') : forbidden('You do not have permission to edit this research.');
+  const { submit, acknowledgeDuplicates, duplicateReason, ...b } = fullBody.parse(req.body);
+  const data = await prepare(b, stringList(r.services));
+  if (r.status === 'Draft' && submit) {
+    await submitResearch(u, r.id, { acknowledgeDuplicates, duplicateReason }, req.ip, data);
+  } else {
+    const next = { ...r, ...data } as Loaded;
+    if (r.status === 'Active' && !r.legacy) {
+      // A saved lead stays complete; its sources cannot be removed after assignment.
+      rejectIssues(researchIssues(next), 'RESEARCH_INCOMPLETE');
+      const before = researchKeys(factsOf(r)), after = researchKeys(factsOf(next));
+      if (JSON.stringify(before) !== JSON.stringify(after) && !r.duplicateById) {
+        const own = leadOf(r)?.id;
+        const hit = (await businessDuplicates(factsOf(next), { researchId: r.id, leadId: own })).find((m) => m.strength === 'confirmed' && (!own || m.leadId !== own));
+        if (hit) throw new AppError(409, 'DUPLICATE_BUSINESS', `Potential duplicate business found: ${hit.referenceNo} “${hit.name}” (${hit.reasons.join(', ')}).`, { matches: [publicMatch(hit)] });
+      }
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.leadResearch.update({ where: { id: r.id }, data: { ...data, ...researchKeys(factsOf(next)) } });
+      // Drafts are saved often; only changes to a lead others may use are audited.
+      if (r.status === 'Active') await audit(tx, u.id, 'research.updated', 'lead_research', r.id, diff(r as never, data as never), req.ip);
+    });
+  }
+  res.json({ data: await prisma.leadResearch.findUniqueOrThrow({ where: { id: r.id } }) });
+}));
+
+researchRouter.post('/research/:id/submit', route(async (req, res) => {
+  const u = currentUser(req);
+  const r = await load(u, intParam(req.params.id));
+  if (!canEditResearch(u, r)) throw forbidden('You do not have permission to edit this research.');
+  await submitResearch(u, r.id, control.parse(req.body ?? {}), req.ip);
+  res.json({ ok: true });
 }));
 
 researchRouter.delete('/research/:id', route(async (req, res) => {
@@ -200,9 +309,30 @@ researchRouter.delete('/research/:id', route(async (req, res) => {
     await tx.leadCommunication.deleteMany({ where: { researchId: r.id, leadId: null } });
     if (r.lead) await activity(tx, 'lead', r.lead.id, u.id, `Research ${r.referenceNo} was deleted by an administrator; the lead and its history are kept.`, 'research');
     await tx.leadResearch.delete({ where: { id: r.id } });
-    await audit(tx, u.id, 'research.deleted', 'lead_research', r.id, { companyName: r.companyName }, req.ip);
+    await audit(tx, u.id, 'research.deleted', 'lead_research', r.id, { companyName: r.companyName, researcherId: r.researcherId, validAt: r.validAt }, req.ip);
   });
   res.status(204).end();
+}));
+
+// ------------------------------------------------------------------ assignment
+/** One or many research leads to one salesperson. Each lead is its own transaction; the answer says what happened to every one. */
+researchRouter.post('/research/assign', route(async (req, res) => {
+  const u = currentUser(req);
+  const b = z.object({ ids: z.array(z.number().int().positive()).min(1).max(1000), ownerId: z.number().int().positive(), reason: z.string().trim().max(2000).optional() }).parse(req.body);
+  const ids = [...new Set(b.ids)], bulk = ids.length > 1;
+  assertAssign(u, bulk, false);
+  const owner = await salesperson(b.ownerId);
+  const done: AssignResult[] = [], failed: { id: number; message: string }[] = [];
+  for (const id of ids) {
+    try { done.push(await assignResearch(u, { researchId: id, ownerId: owner.id, reason: b.reason, bulk }, owner, req.ip)); }
+    catch (e) { if (!(e instanceof AppError) || !bulk) throw e; failed.push({ id, message: e.message }); }
+  }
+  const fresh = done.filter((d) => !d.repeated);
+  await notifyAssignments(u, owner, fresh.map((d) => ({ id: d.leadId, name: d.name, from: null })), b.reason ?? '');
+  // Research stays with its author, who sees that it moved on.
+  const authors = await prisma.leadResearch.groupBy({ by: ['researcherId'], where: { id: { in: fresh.map((d) => d.researchId) } }, _count: { _all: true } });
+  for (const a of authors) if (a.researcherId !== u.id && a.researcherId !== owner.id) await notify({ userIds: [a.researcherId], type: 'research.assigned', title: `${a._count._all} of your research leads assigned`, body: `Assigned to ${owner.name}.`, entityType: 'lead_research', link: '/research' });
+  res.json({ data: { assigned: fresh.length, repeated: done.length - fresh.length, failed, leads: done } });
 }));
 
 // ------------------------------------------------------------------ email communication
@@ -250,12 +380,12 @@ researchRouter.delete('/research/:id/emails/:emailId', route(async (req, res) =>
   const r = await load(u, intParam(req.params.id));
   const e = r.emails.find((x) => x.id === intParam(req.params.emailId, 'emailId'));
   if (!e) throw notFound();
-  if (e.userId !== u.id || !EDITABLE.includes(r.status)) throw unprocessable('Email records are kept once the research is submitted.');
+  if (e.userId !== u.id || r.status !== 'Draft') throw unprocessable('Email records are kept once the research is saved as a lead.');
   await prisma.$transaction([prisma.fileObject.updateMany({ where: { entityType: 'email_activity', entityId: e.id }, data: { deletedAt: new Date() } }), prisma.leadEmailActivity.delete({ where: { id: e.id } })]);
   res.status(204).end();
 }));
 
-/** WhatsApp / email / contact form recorded by the employee. After approval the record belongs to the lead as well. */
+/** WhatsApp / email / contact form recorded by the employee. After assignment the record belongs to the lead as well. */
 researchRouter.post('/research/:id/communications', route(async (req, res) => {
   const u = currentUser(req);
   const r = await load(u, intParam(req.params.id));
@@ -265,126 +395,6 @@ researchRouter.post('/research/:id/communications', route(async (req, res) => {
   const out = await recordCommunication({ leadId: r.lead?.id ?? null, researchId: r.id, campaignId: r.campaignId }, u, { ...b, recipient: r.email });
   if (!out.duplicate) await audit(prisma, u.id, 'research.communication_added', 'lead_research', r.id, { method: b.method, status: b.status }, req.ip);
   res.status(out.duplicate ? 200 : 201).json({ data: out });
-}));
-
-// ------------------------------------------------------------------ submit & approval
-function submitProblems(r: Awaited<ReturnType<typeof load>>): string[] {
-  const p: string[] = [];
-  if (!r.companyName || r.companyName === 'New research') p.push('Company name');
-  if (!r.industry?.trim()) p.push('Industry');
-  if (!r.contactPerson?.trim()) p.push('Contact person');
-  if (!r.phone?.trim() && !r.whatsapp?.trim()) p.push('Phone or WhatsApp number');
-  if ((r.description ?? '').trim().length < 10) p.push('Business description');
-  if ((r.problems ?? '').trim().length < 10) p.push('Identified business problems');
-  if ((r.findings ?? '').trim().length < 10) p.push('Research findings');
-  if (!Array.isArray(r.services) || !(r.services as unknown[]).length) p.push('At least one recommended service');
-  if (!r.recommendedMethod) p.push('Recommended communication method');
-  if ((r.methodReason ?? '').trim().length < 5) p.push('Reason for the recommended communication method');
-  return p;
-}
-
-researchRouter.post('/research/:id/submit', route(async (req, res) => {
-  const u = currentUser(req);
-  const r = await load(u, intParam(req.params.id));
-  if (r.researcherId !== u.id) throw forbidden('Only the researcher can submit this research.');
-  if (!EDITABLE.includes(r.status)) throw unprocessable(`This research is already ${r.status.toLowerCase()}.`);
-  const missing = submitProblems(r);
-  if (missing.length) throw unprocessable(`Complete these before submitting: ${missing.join('; ')}.`, { missing });
-  const done = await prisma.leadResearch.updateMany({ where: { id: r.id, status: { in: EDITABLE } }, data: { status: 'Pending Approval', submittedAt: new Date() } });
-  if (!done.count) throw conflict('This research was already submitted.');
-  await audit(prisma, u.id, 'research.submitted', 'lead_research', r.id, { companyName: r.companyName }, req.ip);
-  await notify({ userIds: (await usersWithPermission('leads.approve')).filter((x) => x !== u.id), type: 'research.submitted', title: `Lead to approve: ${r.companyName}`, body: `${r.referenceNo} by ${u.name} · ${r.priority} priority · recommends ${r.recommendedMethod === 'email' ? 'email communication' : 'the outbound team'}.`, entityType: 'lead_research', entityId: r.id, link: `/research/${r.id}` });
-  res.json({ ok: true });
-}));
-
-researchRouter.post('/research/:id/review', route(async (req, res) => {
-  const u = currentUser(req);
-  if (!isApprover(u)) throw forbidden('Only a lead approver can review submissions.');
-  const r = await load(u, intParam(req.params.id));
-  const b = z.object({
-    decision: z.enum(['approve', 'reject', 'corrections']), remarks: z.string().max(4000).optional(),
-    finalMethod: z.enum(['email', 'outbound']).optional(), assignedToId: z.number().int().positive().optional(), priority: z.enum(['High', 'Medium', 'Low']).optional(),
-    initialProbability: z.number().int().min(0).max(99).optional(), campaignId: z.number().int().positive().nullish(),
-  }).parse(req.body);
-  if (r.status !== 'Pending Approval') throw unprocessable(r.status === 'Approved' ? 'This lead was already approved.' : 'This research is not waiting for approval.');
-  if (r.researcherId === u.id && !u.isAdmin) throw forbidden('You cannot approve your own research.');
-  if ((b.remarks ?? '').trim().length < 3) throw badRequest(b.decision === 'approve' ? 'Add approval remarks.' : b.decision === 'reject' ? 'Record why the lead is rejected.' : 'Explain what needs to be corrected.');
-
-  if (b.decision !== 'approve') {
-    const status = b.decision === 'reject' ? 'Rejected' : 'Corrections Requested';
-    const done = await prisma.leadResearch.updateMany({ where: { id: r.id, status: 'Pending Approval' }, data: { status, reviewedById: u.id, reviewedAt: new Date(), reviewNotes: b.remarks } });
-    if (!done.count) throw conflict('Another approver already reviewed this lead.');
-    await audit(prisma, u.id, `research.${b.decision === 'reject' ? 'rejected' : 'corrections_requested'}`, 'lead_research', r.id, { remarks: b.remarks }, req.ip);
-    await notify({ userIds: [r.researcherId], type: b.decision === 'reject' ? 'research.rejected' : 'research.corrections', title: b.decision === 'reject' ? `Lead rejected: ${r.companyName}` : `Corrections requested: ${r.companyName}`, body: b.remarks!, entityType: 'lead_research', entityId: r.id, link: `/research/${r.id}` });
-    res.json({ ok: true });
-    return;
-  }
-
-  if (!b.finalMethod || !b.assignedToId || !b.priority || b.initialProbability === undefined) throw badRequest('Choose the final communication method, responsible employee, priority and initial conversion probability.');
-  const assignee = await prisma.user.findFirst({ where: { id: b.assignedToId, active: true, kind: 'STAFF' }, select: { id: true, name: true } });
-  if (!assignee) throw badRequest('Choose an active employee.');
-  const dup = await findDuplicates({ name: r.companyName, phone: r.phone ?? r.whatsapp, email: r.email });
-  const existing = dup.leads.find((l) => l.id);
-
-  let previousOwner: number | null = null;
-  const campaignId = (b.campaignId !== undefined ? b.campaignId : r.campaignId) ?? null;
-  const result = await prisma.$transaction(async (tx) => {
-    // Claim the approval first: a second approver (or a double click) fails here, so no duplicate lead.
-    const claim = await tx.leadResearch.updateMany({ where: { id: r.id, status: 'Pending Approval' }, data: { status: 'Approved', approvedById: u.id, approvedAt: new Date(), approvalRemarks: b.remarks, finalMethod: b.finalMethod, assignedToId: assignee.id, priority: b.priority, initialProbability: b.initialProbability, reviewedById: u.id, reviewedAt: new Date(), campaignId } });
-    if (!claim.count) throw conflict('Another approver already reviewed this lead.');
-    const services = ((r.services as string[] | null) ?? []).join(', ');
-    const researchSummary = [
-      r.description && `Business: ${r.description}`, r.digitalPresence && `Digital presence: ${r.digitalPresence}`, r.problems && `Problems: ${r.problems}`,
-      r.opportunities && `Opportunities: ${r.opportunities}`, r.competitors && `Competitors: ${r.competitors}`, r.findings && `Findings: ${r.findings}`,
-    ].filter(Boolean).join('\n\n');
-    const stage = await tx.pipelineStage.findFirst({ where: { key: 'new' } }) ?? await tx.pipelineStage.findFirst({ orderBy: { position: 'asc' } });
-    if (!stage) throw badRequest('Set up pipeline stages first.');
-    let leadId: number;
-    let linked = false;
-    const target = existing ? await tx.lead.findUnique({ where: { id: existing.id }, include: { stage: { select: { isLost: true } } } }) : null;
-    if (target) {
-      linked = true;
-      previousOwner = target.ownerId;
-      const intake = (target.intakeData ?? {}) as Record<string, unknown>;
-      leadId = target.id;
-      await tx.lead.update({ where: { id: leadId }, data: { researchId: target.researchId ?? r.id, archived: false, ...(target.stage.isLost ? { stageId: stage.id, lostAt: null } : {}), ownerId: assignee.id, assignedAt: new Date(), commMethod: b.finalMethod, priority: b.priority, approvedById: u.id, approvedAt: new Date(), approvalRemarks: b.remarks, winProbability: b.initialProbability, salesTrack: b.finalMethod === 'outbound' ? 'outbound' : 'inbound',
-        // Research fills the gaps; details already on the lead are kept.
-        campaignId: target.campaignId ?? campaignId, contactPerson: target.contactPerson ?? r.contactPerson, jobTitle: target.jobTitle ?? r.designation, phone: target.phone ?? r.phone ?? r.whatsapp, email: target.email ?? r.email,
-        screeningNotes: [target.screeningNotes, researchSummary].filter(Boolean).join('\n\n') || null, nextFollowUpAt: target.nextFollowUpAt ?? followUpAnyTimeToday(),
-        intakeData: { ...intake, ...Object.fromEntries(Object.entries({ researchRef: r.referenceNo, whatsapp: r.whatsapp, website: r.website, address: r.address }).filter(([k, v]) => v && !intake[k])) } as Prisma.InputJsonValue } });
-      await activity(tx, 'lead', leadId, u.id, `Approved research ${r.referenceNo} linked to this existing lead (no duplicate created${target.archived || target.stage.isLost ? '; the lead was reopened' : ''}). Assigned to ${assignee.name}.`, 'research');
-    } else {
-      const industry = r.industry ? await tx.industry.findFirst({ where: { name: r.industry } }) : null;
-      const lead = await tx.lead.create({
-        data: {
-          referenceNo: await nextNumber(tx, 'lead', REFERENCE_PREFIXES.lead), name: r.companyName, contactPerson: r.contactPerson, jobTitle: r.designation, phone: r.phone ?? r.whatsapp, email: r.email,
-          businessType: r.businessType ?? r.industry, industryId: industry?.id ?? null, source: 'Other', salesTrack: b.finalMethod === 'outbound' ? 'outbound' : 'inbound', campaignId,
-          stageId: stage.id, ownerId: assignee.id, assignedAt: new Date(), commMethod: b.finalMethod, priority: b.priority, winProbability: b.initialProbability, researchId: r.id,
-          approvedById: u.id, approvedAt: new Date(), approvalRemarks: b.remarks, requirements: r.opportunities, screeningNotes: researchSummary || null, nextFollowUpAt: followUpAnyTimeToday(),
-          clientId: dup.clients[0]?.id ?? null, notes: r.methodReason ? `Researcher recommends ${r.recommendedMethod === 'email' ? 'email communication' : 'the outbound team'}: ${r.methodReason}` : null,
-          intakeData: { researchRef: r.referenceNo, industry: r.industry ?? '', address: r.address ?? '', whatsapp: r.whatsapp ?? '', website: r.website ?? '', facebook: r.facebook ?? '', instagram: r.instagram ?? '', linkedin: r.linkedin ?? '', services } as Prisma.InputJsonValue,
-        },
-      });
-      leadId = lead.id;
-      await activity(tx, 'lead', leadId, u.id, `Lead created from approved research ${r.referenceNo} (researched by researcher #${r.researcherId}). Assigned to ${assignee.name}; communication: ${b.finalMethod === 'email' ? 'email' : 'outbound phone'}.`, 'research');
-    }
-    // One shared communication history: research emails now belong to the lead too.
-    await tx.leadEmailActivity.updateMany({ where: { researchId: r.id }, data: { leadId } });
-    await tx.leadCommunication.updateMany({ where: { researchId: r.id }, data: { leadId } });
-    await tx.leadProbabilityChange.create({ data: { leadId, fromPct: null, toPct: b.initialProbability!, reason: `Initial probability set at approval: ${b.remarks}`, userId: u.id } });
-    await audit(tx, u.id, 'research.approved', 'lead_research', r.id, { leadId, linked, assignedToId: assignee.id, finalMethod: b.finalMethod, priority: b.priority, initialProbability: b.initialProbability }, req.ip);
-    return { lead: await tx.lead.findUniqueOrThrow({ where: { id: leadId }, select: { id: true, referenceNo: true } }), linked };
-  }, {
-    // Approval intentionally performs the claim, lead creation/linking, history
-    // transfer and audit writes atomically. On a remote production database
-    // that can exceed Prisma's 5-second interactive transaction default.
-    maxWait: 10_000,
-    timeout: 30_000,
-  });
-  if (previousOwner && previousOwner !== assignee.id) await notifyOwnerChange({ id: result.lead.id, name: r.companyName }, previousOwner, assignee.id, { id: assignee.id, name: u.name }, `Assigned by ${u.name} after research approval.`);
-  await notify({ userIds: [assignee.id], type: 'lead.assigned', title: `New lead assigned: ${r.companyName}`, body: `${result.lead.referenceNo} · ${b.priority} priority · ${b.finalMethod === 'email' ? 'continue by email' : 'contact by phone'}. ${b.remarks}`, entityType: 'lead', entityId: result.lead.id, link: `/sales/leads/${result.lead.id}` });
-  if (assignee.id !== r.researcherId) await notify({ userIds: [r.researcherId], type: 'research.approved', title: `Lead approved: ${r.companyName}`, body: `${result.lead.referenceNo} assigned to ${assignee.name}.`, entityType: 'lead_research', entityId: r.id, link: `/research/${r.id}` });
-  res.json({ data: result });
 }));
 
 // ------------------------------------------------------------------ research documents

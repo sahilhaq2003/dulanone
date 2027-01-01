@@ -71,6 +71,23 @@ export async function ensureDefaults(): Promise<void> {
   ensured = true;
 }
 
+/** KPIs added after the first catalogue. Each is offered once; an administrator who removes it keeps it removed. */
+const LATER_KPIS = [
+  { key: 'new_contacts', name: 'New contacts', source: 'sales.first_contacts', beside: 'outreach.contacted' },
+  { key: 'valid_follow_ups', name: 'Completed follow-up activities', source: 'sales.follow_up_activities', beside: 'outreach.followups' },
+  { key: 'validated_wins', name: 'Won leads (validated)', source: 'sales.wins', beside: 'conversion.deals_closed' },
+];
+export async function ensureSalesKpis(): Promise<void> {
+  const flag = 'seed.targets.catalog.v2';
+  if (await prisma.setting.findUnique({ where: { key: flag } })) return;
+  for (const k of LATER_KPIS) {
+    const next = await prisma.targetKpi.findFirst({ where: { source: k.beside }, select: { categoryId: true } });
+    if (!next) continue;
+    await prisma.targetKpi.upsert({ where: { key: k.key }, create: { key: k.key, categoryId: next.categoryId, name: k.name, source: k.source, unit: 'count', aggregation: 'count', direction: 'higher' }, update: {} });
+  }
+  await prisma.setting.upsert({ where: { key: flag }, create: { key: flag, value: new Date().toISOString() }, update: {} });
+}
+
 // ------------------------------------------------------------------ settings & calendar
 export interface TargetSettings { workdays: number[]; dayStartHour: number; dayEndHour: number; onTrackPct: number; atRiskPct: number }
 export async function targetSettings(): Promise<TargetSettings> {

@@ -17,6 +17,8 @@ import { env } from '../config/env.js';
 import { currentContentHash, markPublishedIfComplete } from '../modules/social/router.js';
 import { attendanceIdleSweep } from '../modules/time/attendance.js';
 import { targetSweep } from '../modules/targets/router.js';
+import { salesUpkeep, stageDurationSweep, targetWarningSweep } from '../modules/sales/sweeps.js';
+import { targetSettings } from '../modules/targets/service.js';
 
 type Handler = (payload: Record<string, any>, lastAttempt: boolean) => Promise<void>;
 const WORKER = `${os.hostname()}-${process.pid}`;
@@ -122,6 +124,12 @@ const handlers: Record<string, Handler> = {
     await audit(prisma, null, 'jobs.targets_sweep', 'system', localDate(new Date(), TZ), r);
   },
 
+  /** Sales and research target warnings: what is open in the afternoon, the result after the working day. */
+  async 'sales.targets'({ kind }) {
+    const r = await targetWarningSweep(kind === 'evening' ? 'evening' : 'afternoon');
+    await audit(prisma, null, 'jobs.sales_targets', 'system', localDate(new Date(), TZ), { kind, ...r });
+  },
+
   /** Daily sweep: deadlines, overdue tasks, invoices, renewals, unsubmitted timesheets, recurring tasks, escalations. */
   async 'sweep.daily'() {
     const today = localDate(new Date(), TZ);
@@ -221,6 +229,10 @@ async function schedule() {
   if (local.getUTCHours() >= 7) await enqueueJob(prisma, 'sweep.daily', {}, { uniqueKey: `sweep.daily:${local.toISOString().slice(0, 10)}` });
   // Target alerts once per local day after 09:30, when the working day has started.
   if (local.getUTCHours() * 60 + local.getUTCMinutes() >= 570) await enqueueJob(prisma, 'targets.sweep', {}, { uniqueKey: `targets.sweep:${local.toISOString().slice(0, 10)}` });
+  // Target warnings: two hours before the working day ends, and after it has ended.
+  const { dayEndHour } = await targetSettings(), hour = local.getUTCHours() + local.getUTCMinutes() / 60, localDay = local.toISOString().slice(0, 10);
+  if (hour >= dayEndHour - 2 && hour < dayEndHour) await enqueueJob(prisma, 'sales.targets', { kind: 'afternoon' }, { uniqueKey: `sales.targets:afternoon:${localDay}` });
+  if (hour >= dayEndHour) await enqueueJob(prisma, 'sales.targets', { kind: 'evening' }, { uniqueKey: `sales.targets:evening:${localDay}` });
   // Row locking makes this safe when more than one worker runs the sweep.
   const minute = now.toISOString().slice(0, 16);
   if (minute !== lastAttendanceSweepMinute) {
@@ -231,6 +243,7 @@ async function schedule() {
   if (now.getTime() >= nextOverdueSweep) {
     nextOverdueSweep = now.getTime() + 5 * 60_000;
     try { await overdueFollowUpSweep(now); } catch (e) { logger.error({ err: (e as Error).message }, 'Overdue follow-up check failed'); }
+    try { await salesUpkeep(); await stageDurationSweep(now); } catch (e) { logger.error({ err: (e as Error).message }, 'Sales check failed'); }
   }
 }
 

@@ -1,96 +1,13 @@
-/**
- * Lead management dashboard (approvers / reviewers) and the personal
- * “My leads” dashboard for every employee who owns leads.
- */
-import { ReactNode, useState } from 'react';
+/** The personal “My leads” dashboard for every employee who owns leads. */
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
-import { AlertTriangle, CalendarClock, CheckCircle2, Clock, Download, FileSearch, Gauge, Mail, Phone, ShieldCheck, Sparkles, Target, TrendingUp, Trophy, Users2, XCircle } from 'lucide-react';
+import { AlertTriangle, CalendarClock, Clock, Gauge, Sparkles, TrendingUp, Trophy, Users2 } from 'lucide-react';
 import { get } from '@/lib/api';
-import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, Kpi, PageHeader, Skeleton } from '@/components/ui';
-import { cn, fmtDate, fmtDateTime, today, addDays } from '@/lib/utils';
+import { Badge, Card, ErrorState, Kpi, PageHeader, Skeleton } from '@/components/ui';
+import { cn, fmtDateTime } from '@/lib/utils';
 import { FollowUpBadge } from '@/modules/leads/LeadParts';
 
 const pct = (v: number | null | undefined) => (v == null ? '—' : `${v}%`);
-function exportCsv(name: string, rows: Record<string, unknown>[]) {
-  if (!rows.length) return;
-  const cols = Object.keys(rows[0]!);
-  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const blob = new Blob([[cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n')], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${name}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-}
-const axis = { fontSize: 11, stroke: 'rgb(var(--subtle))' };
-
-export function LeadManagementDashboard() {
-  const t = today();
-  const [range, setRange] = useState({ from: `${t.slice(0, 7)}-01`, to: t });
-  const q = useQuery({ queryKey: ['lead-management', range], queryFn: () => get<{ data: any }>('/sales/lead-management', range) });
-  const presets: [string, () => { from: string; to: string }][] = [
-    ['This month', () => ({ from: `${t.slice(0, 7)}-01`, to: t })], ['Last 30 days', () => ({ from: addDays(t, -29), to: t })],
-    ['This quarter', () => { const m = Math.floor((Number(t.slice(5, 7)) - 1) / 3) * 3 + 1; return { from: `${t.slice(0, 4)}-${String(m).padStart(2, '0')}-01`, to: t }; }], ['This year', () => ({ from: `${t.slice(0, 4)}-01-01`, to: t })],
-  ];
-  const d = q.data?.data;
-  const k = d?.kpis;
-  return (
-    <div className="space-y-4">
-      <PageHeader title="Lead management" description="Research approvals, pipeline health, follow-ups and conversion — for the selected period."
-        actions={<Link to="/research?scope=all&status=Pending%20Approval"><Button size="sm"><ShieldCheck className="h-4 w-4" />Pending approvals{k?.pending ? <Badge tone="warning" className="ml-1">{k.pending}</Badge> : null}</Button></Link>} />
-      <Card>
-        <div className="flex flex-wrap items-end gap-3">
-          <Field label="From"><Input type="date" value={range.from} max={range.to} onChange={(e) => setRange({ ...range, from: e.target.value })} /></Field>
-          <Field label="To"><Input type="date" value={range.to} min={range.from} max={t} onChange={(e) => setRange({ ...range, to: e.target.value })} /></Field>
-          <div className="flex flex-wrap gap-1.5">{presets.map(([l, f]) => <Button key={l} size="sm" variant="outline" onClick={() => setRange(f())}>{l}</Button>)}</div>
-          <p className="text-xs text-subtle sm:ml-auto">Reporting period: <b className="text-fg">{fmtDate(range.from)} – {fmtDate(range.to)}</b></p>
-        </div>
-      </Card>
-      {q.isError ? <ErrorState error={q.error} retry={() => q.refetch()} /> : !d ? <Skeleton className="h-96" /> : (
-        <>
-          <Group title="Research & approvals (in period)">
-            <Kpi label="Total researched leads" value={k.researched} icon={<FileSearch />} />
-            <Kpi label="Pending approvals (now)" value={k.pending} tone={k.pending ? 'warning' : undefined} icon={<ShieldCheck />} />
-            <Kpi label="Approved leads" value={k.approved} tone="success" icon={<CheckCircle2 />} />
-            <Kpi label="Rejected leads" value={k.rejected} icon={<XCircle />} />
-          </Group>
-          <Group title="Pipeline now (all leads)">
-            <Kpi label="Active leads" value={k.activeLeads} icon={<Target />} />
-            <Kpi label="Email-based leads" value={k.emailLeads} icon={<Mail />} />
-            <Kpi label="Outbound leads" value={k.outboundLeads} icon={<Phone />} />
-            <Kpi label="High-probability (≥70%)" value={k.highProbability} tone="success" icon={<Sparkles />} />
-            <Kpi label="Pending follow-ups" value={k.pendingFollowUps} icon={<CalendarClock />} />
-            <Kpi label="Overdue follow-ups" value={k.overdueFollowUps} tone={k.overdueFollowUps ? 'danger' : undefined} icon={<AlertTriangle />} />
-            <Kpi label="Average lead probability" value={pct(k.avgProbability)} icon={<Gauge />} info="Average of the owners’ estimates for active leads. Not a conversion rate." />
-          </Group>
-          <Group title="Results (leads approved in period)">
-            <Kpi label="Converted customers" value={k.converted} tone="success" icon={<Trophy />} />
-            <Kpi label="Lost leads" value={k.lost} icon={<XCircle />} />
-            <Kpi label="Actual sales conversion rate" value={pct(k.conversionRate)} icon={<TrendingUp />} info={d.definitions.conversionRate} />
-          </Group>
-          <p className="text-xs text-subtle">{d.definitions.conversionRate} {d.definitions.active}</p>
-          <div className="grid gap-4 xl:grid-cols-2">
-            <Card title="Employee performance" actions={<Button size="sm" variant="ghost" onClick={() => exportCsv(`employee-performance_${range.from}_${range.to}`, d.employee.map((e: any) => ({ Employee: e.name, 'Active leads': e.activeLeads, 'Overdue follow-ups': e.overdue, 'Approved & assigned (period)': e.approvedAssigned, Converted: e.converted, 'Conversion rate %': e.conversionRate ?? '', 'Avg probability %': e.avgProbability ?? '' })))}><Download className="h-4 w-4" />CSV</Button>}>
-              {!d.employee.length ? <EmptyState title="No assigned leads" /> : <>
-                <div className="h-64"><ResponsiveContainer><BarChart data={d.employee.slice(0, 10)}><CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--border))" /><XAxis dataKey="name" tick={axis} interval={0} angle={-15} textAnchor="end" height={50} /><YAxis tick={axis} allowDecimals={false} /><Tooltip /><Legend /><Bar dataKey="activeLeads" name="Active" fill="rgb(var(--primary))" radius={[4, 4, 0, 0]} /><Bar dataKey="converted" name="Converted" fill="rgb(var(--success))" radius={[4, 4, 0, 0]} /><Bar dataKey="overdue" name="Overdue" fill="rgb(var(--danger))" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></div>
-                <Table cols={['Employee', 'Active', 'Overdue', 'Assigned (period)', 'Converted', 'Rate', 'Avg prob.']} rows={d.employee.map((e: any) => [e.name, e.activeLeads, e.overdue, e.approvedAssigned, e.converted, pct(e.conversionRate), pct(e.avgProbability)])} />
-              </>}
-            </Card>
-            <Card title="Industry performance (approved in period)" actions={<Button size="sm" variant="ghost" onClick={() => exportCsv(`industry-performance_${range.from}_${range.to}`, d.industries.map((i: any) => ({ Industry: i.industry, Approved: i.approved, Converted: i.converted, 'Conversion rate %': i.conversionRate ?? '' })))}><Download className="h-4 w-4" />CSV</Button>}>
-              {!d.industries.length ? <EmptyState title="No approvals in this period" /> : <>
-                <div className="h-64"><ResponsiveContainer><BarChart data={d.industries.slice(0, 10)} layout="vertical" margin={{ left: 20 }}><CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--border))" /><XAxis type="number" tick={axis} allowDecimals={false} /><YAxis type="category" dataKey="industry" tick={axis} width={110} /><Tooltip /><Legend /><Bar dataKey="approved" name="Approved" fill="rgb(var(--primary))" radius={[0, 4, 4, 0]} /><Bar dataKey="converted" name="Converted" fill="rgb(var(--success))" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer></div>
-                <Table cols={['Industry', 'Approved', 'Converted', 'Rate']} rows={d.industries.map((i: any) => [i.industry, i.approved, i.converted, pct(i.conversionRate)])} />
-              </>}
-            </Card>
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-const Group = ({ title, children }: { title: string; children: ReactNode }) => <section><h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-subtle">{title}</h2><div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{children}</div></section>;
-function Table({ cols, rows }: { cols: string[]; rows: ReactNode[][] }) {
-  return <div className="mt-3 overflow-x-auto"><table className="w-full text-sm"><thead className="text-xs text-subtle"><tr>{cols.map((c) => <th key={c} className="px-2 py-1.5 text-left font-medium">{c}</th>)}</tr></thead><tbody>{rows.map((r, i) => <tr key={i} className="border-t border-border">{r.map((c, j) => <td key={j} className="px-2 py-1.5 tabular">{c}</td>)}</tr>)}</tbody></table></div>;
-}
-
 /* ------------------------------------------------------------------ my leads */
 
 export function MyLeadsDashboard() {

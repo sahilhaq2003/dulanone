@@ -30,7 +30,8 @@ export async function notifyNewFollowUp(lead: { id: number; name: string; ownerI
 }
 
 // ------------------------------------------------------------------ assignment
-export const canAssignLeads = (u: AuthUser) => can(u, 'leads.approve') || can(u, 'campaigns.manage') || can(u, 'sales.deals.manage');
+/** Assigning a lead without a salesperson and changing the salesperson are separate permissions. */
+export const canAssignLeads = (u: AuthUser, current: number | null = null) => can(u, current ? 'leads.reassign' : 'leads.assign');
 
 /** Notify the new owner and the previous owner (never the person who made the change). */
 export async function notifyOwnerChange(lead: { id: number; name: string }, from: number | null, to: number | null, actor: { id: number; name: string }, detail: string, db: Db = prisma): Promise<void> {

@@ -436,20 +436,20 @@ model EscalationRule {
 }
 
 model EmailOutbox {
-  id        Int       @id @default(autoincrement())
-  eventKey  String    @unique @db.VarChar(160)
-  recipient String    @db.VarChar(254)
-  subject   String    @db.VarChar(190)
-  body      String    @db.Text
-  status    String    @default("queued") @db.VarChar(20)
-  attempts  Int       @default(0)
-  lastError String?   @db.VarChar(250)
-  sentAt    DateTime?
+  id         Int       @id @default(autoincrement())
+  eventKey   String    @unique @db.VarChar(160)
+  recipient  String    @db.VarChar(254)
+  subject    String    @db.VarChar(190)
+  body       String    @db.Text
+  status     String    @default("queued") @db.VarChar(20)
+  attempts   Int       @default(0)
+  lastError  String?   @db.VarChar(250)
+  sentAt     DateTime?
   // Set for overdue follow-up warnings.
-  leadId    Int?
+  leadId     Int?
   followUpAt DateTime?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   @@index([status])
   @@index([leadId, createdAt])
@@ -1036,64 +1036,72 @@ model PipelineStage {
 }
 
 model Lead {
-  id               Int       @id @default(autoincrement())
-  referenceNo      String    @unique @db.VarChar(40)
-  name             String    @db.VarChar(190)
-  contactPerson    String?   @db.VarChar(190)
-  phone            String?   @db.VarChar(40)
-  email            String?   @db.VarChar(190)
-  industryId       Int?
-  packageId        Int?
-  stageId          Int
-  source           String?   @db.VarChar(60)
-  department       String?   @db.VarChar(60)
-  budget           Decimal?  @db.Decimal(18, 2)
-  winProbability   Int?
-  requirements     String?   @db.Text
-  nextFollowUpAt   DateTime?
+  id                 Int       @id @default(autoincrement())
+  referenceNo        String    @unique @db.VarChar(40)
+  name               String    @db.VarChar(190)
+  contactPerson      String?   @db.VarChar(190)
+  phone              String?   @db.VarChar(40)
+  email              String?   @db.VarChar(190)
+  industryId         Int?
+  packageId          Int?
+  stageId            Int
+  source             String?   @db.VarChar(60)
+  department         String?   @db.VarChar(60)
+  budget             Decimal?  @db.Decimal(18, 2)
+  winProbability     Int?
+  requirements       String?   @db.Text
+  nextFollowUpAt     DateTime?
   // Result of the last follow-up (completed / cancelled); the next one is nextFollowUpAt.
-  followUpStatus   String?   @db.VarChar(20)
-  lastFollowUpAt   DateTime?
-  followUpClosedAt DateTime?
+  followUpStatus     String?   @db.VarChar(20)
+  lastFollowUpAt     DateTime?
+  followUpClosedAt   DateTime?
   followUpClosedById Int?
-  lostReason       String?   @db.Text
-  lostAt           DateTime? @db.Date
-  holdUntil        DateTime? @db.Date
-  ownerId          Int?
-  clientId         Int?
-  notes            String?   @db.Text
-  selectedServices Json?
+  lostReason         String?   @db.Text
+  lostAt             DateTime? @db.Date
+  holdUntil          DateTime? @db.Date
+  ownerId            Int?
+  clientId           Int?
+  notes              String?   @db.Text
+  selectedServices   Json?
   // Campaign intake (sales campaigns / 14-day trial)
-  campaignId       Int?
-  campaignStatus   String?   @db.VarChar(40)
-  statusReason     String?   @db.Text
-  salesTrack       String?   @db.VarChar(20)
-  metaLeadId       String?   @unique @db.VarChar(80)
-  jobTitle         String?   @db.VarChar(120)
-  businessType     String?   @db.VarChar(120)
-  marketingGoal    String?   @db.Text
-  screeningNotes   String?   @db.Text
-  intakeData       Json?
-  introSentAt      DateTime?
-  infoPackSentAt   DateTime?
-  respondedAt      DateTime?
-  callBookedAt     DateTime?
-  lastCallAt       DateTime?
-  lastCallOutcome  String?   @db.VarChar(40)
-  commMethod       String?   @db.VarChar(20)
-  priority         String?   @db.VarChar(10)
-  researchId       Int?      @unique
-  assignedAt       DateTime?
-  approvedById     Int?
-  approvedAt       DateTime?
-  approvalRemarks  String?   @db.Text
-  archived         Boolean   @default(false)
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  campaignId         Int?
+  campaignStatus     String?   @db.VarChar(40)
+  statusReason       String?   @db.Text
+  salesTrack         String?   @db.VarChar(20)
+  metaLeadId         String?   @unique @db.VarChar(80)
+  jobTitle           String?   @db.VarChar(120)
+  businessType       String?   @db.VarChar(120)
+  marketingGoal      String?   @db.Text
+  screeningNotes     String?   @db.Text
+  intakeData         Json?
+  introSentAt        DateTime?
+  infoPackSentAt     DateTime?
+  respondedAt        DateTime?
+  callBookedAt       DateTime?
+  lastCallAt         DateTime?
+  lastCallOutcome    String?   @db.VarChar(40)
+  commMethod         String?   @db.VarChar(20)
+  priority           String?   @db.VarChar(10)
+  researchId         Int?      @unique
+  assignedAt         DateTime?
+  approvedById       Int?
+  approvedAt         DateTime?
+  approvalRemarks    String?   @db.Text
+  // Sales performance: when the current stage started, who assigned it, and the structured Lost reason.
+  stageEnteredAt     DateTime?
+  assignedById       Int?
+  lostCategory       String?   @db.VarChar(60)
+  lostDetails        Json?
+  // legacy: existed before this tracking. legacyContact: the customer had already been contacted then, so it is never a new contact.
+  legacy             Boolean   @default(false)
+  legacyContact      Boolean   @default(false)
+  archived           Boolean   @default(false)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   campaign           SalesCampaign?          @relation(fields: [campaignId], references: [id], onDelete: SetNull)
   trial              TrialEnrollment?
-  research           LeadResearch?           @relation(fields: [researchId], references: [id], onDelete: SetNull)
+  research           LeadResearch?           @relation("LeadSource", fields: [researchId], references: [id], onDelete: SetNull)
   emailActivities    LeadEmailActivity[]
   communications     LeadCommunication[]
   probabilityHistory LeadProbabilityChange[]
@@ -1108,6 +1116,14 @@ model Lead {
   salesCalls         SalesCall[]
   meetings           Meeting[]
   deals              SalesDeal[]
+  qualification      LeadQualification?
+  contactEvent       LeadContactEvent?
+  winEvent           LeadWinEvent?
+  lostEvents         LeadLostEvent[]
+  stageHistory       LeadStageHistory[]
+  assignments        LeadAssignment[]
+  followUps          LeadFollowUp[]
+  linkedResearch     LeadResearch[]          @relation("ResearchLinkedLead")
 
   @@index([stageId])
   @@index([ownerId])
@@ -1245,32 +1261,47 @@ model SalesDeal {
 }
 
 model SalesCall {
-  id               Int       @id @default(autoincrement())
-  userId           Int
-  leadId           Int?
-  callAt           DateTime
-  duration         Int       @default(0)
-  outcome          String?   @db.VarChar(60)
-  notes            String?   @db.Text
-  status           String    @default("Submitted") @db.VarChar(20)
-  reviewNote       String?   @db.Text
-  rate             Decimal   @default(0) @db.Decimal(18, 2)
-  reviewerId       Int?
-  contactPerson    String?   @db.VarChar(190)
-  customerResponse String?   @db.Text
-  requirements     String?   @db.Text
-  objections       String?   @db.Text
-  followUpDate     DateTime? @db.Date
-  remarks          String?   @db.Text
-  data             Json?
+  id                 Int       @id @default(autoincrement())
+  userId             Int
+  leadId             Int?
+  callAt             DateTime
+  duration           Int       @default(0)
+  outcome            String?   @db.VarChar(60)
+  notes              String?   @db.Text
+  status             String    @default("Submitted") @db.VarChar(20)
+  reviewNote         String?   @db.Text
+  rate               Decimal   @default(0) @db.Decimal(18, 2)
+  reviewerId         Int?
+  contactPerson      String?   @db.VarChar(190)
+  customerResponse   String?   @db.Text
+  requirements       String?   @db.Text
+  objections         String?   @db.Text
+  followUpDate       DateTime? @db.Date
+  remarks            String?   @db.Text
+  data               Json?
   // Call recording kept on OneDrive: link and the caller's confirmation that it was uploaded.
   recordingUrl       String?   @db.VarChar(500)
   recordingConfirmed Boolean   @default(false)
-  createdAt        DateTime  @default(now())
-  user             User      @relation(fields: [userId], references: [id])
-  lead             Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  // Structured evidence. duration stays in whole minutes for existing reports; durationSeconds is exact.
+  contactNumber      String?   @db.VarChar(40)
+  durationSeconds    Int?
+  purpose            String?   @db.VarChar(20)
+  stageKey           String?   @db.VarChar(40)
+  meetingStatus      String?   @db.VarChar(40)
+  noMeetingReason    String?   @db.Text
+  packageStatus      String?   @db.VarChar(40)
+  nextAction         String?   @db.VarChar(500)
+  // When every required detail and the screenshot were present.
+  validatedAt        DateTime?
+  voidedAt           DateTime?
+  voidedById         Int?
+  voidReason         String?   @db.Text
+  createdAt          DateTime  @default(now())
+  user               User      @relation(fields: [userId], references: [id])
+  lead               Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
 
   @@index([userId, callAt])
+  @@index([purpose, validatedAt])
   @@map("sales_calls")
 }
 
@@ -2633,24 +2664,24 @@ model Receipt {
 }
 
 model PaymentSubmission {
-  id           Int       @id @default(autoincrement())
-  invoiceId    Int
-  amount       Decimal   @db.Decimal(18, 2)
-  paymentDate  DateTime  @db.Date
-  reference    String    @db.VarChar(190)
-  payer        String    @db.VarChar(190)
-  clientEmail  String    @db.VarChar(254)
-  note         String?   @db.Text
-  status       String    @default("Pending") @db.VarChar(20)
-  verifiedAmount Decimal? @db.Decimal(18, 2)
-  method       String?   @db.VarChar(40)
-  reviewNote   String?   @db.Text
-  proofFileId  Int?
-  requestKey   String    @unique @db.VarChar(64)
-  reviewedById Int?
-  reviewedAt   DateTime?
-  createdAt    DateTime  @default(now())
-  invoice      Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  id             Int       @id @default(autoincrement())
+  invoiceId      Int
+  amount         Decimal   @db.Decimal(18, 2)
+  paymentDate    DateTime  @db.Date
+  reference      String    @db.VarChar(190)
+  payer          String    @db.VarChar(190)
+  clientEmail    String    @db.VarChar(254)
+  note           String?   @db.Text
+  status         String    @default("Pending") @db.VarChar(20)
+  verifiedAmount Decimal?  @db.Decimal(18, 2)
+  method         String?   @db.VarChar(40)
+  reviewNote     String?   @db.Text
+  proofFileId    Int?
+  requestKey     String    @unique @db.VarChar(64)
+  reviewedById   Int?
+  reviewedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  invoice        Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
   @@map("payment_submissions")
 }
@@ -2911,22 +2942,22 @@ model ChatMember {
 }
 
 model ChatMessage {
-  id         Int            @id @default(autoincrement())
+  id         Int                 @id @default(autoincrement())
   threadId   Int
   userId     Int
-  body       String         @db.Text
+  body       String              @db.Text
   replyToId  Int?
   taskId     Int?
   mentions   Json?
   fileIds    Json?
   editedAt   DateTime?
   deletedAt  DateTime?
-  requestKey String         @unique @db.VarChar(64)
-  createdAt  DateTime       @default(now())
-  thread     ChatThread     @relation(fields: [threadId], references: [id], onDelete: Cascade)
-  user       User           @relation(fields: [userId], references: [id])
-  replyTo    ChatMessage?   @relation("ChatReplies", fields: [replyToId], references: [id], onDelete: SetNull)
-  replies    ChatMessage[]  @relation("ChatReplies")
+  requestKey String              @unique @db.VarChar(64)
+  createdAt  DateTime            @default(now())
+  thread     ChatThread          @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  user       User                @relation(fields: [userId], references: [id])
+  replyTo    ChatMessage?        @relation("ChatReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies    ChatMessage[]       @relation("ChatReplies")
   reactions  ChatReaction[]
   hiddenFor  ChatMessageHidden[]
 
@@ -2934,7 +2965,9 @@ model ChatMessage {
   @@map("chat_messages")
 }
 
-/** "Delete for me": the message stays for everyone else. */
+/**
+ * "Delete for me": the message stays for everyone else.
+ */
 model ChatMessageHidden {
   messageId Int
   userId    Int
@@ -2962,31 +2995,31 @@ model ChatReaction {
 // -----------------------------------------------------------------------------
 
 model SalesCampaign {
-  id                Int               @id @default(autoincrement())
-  code              String            @unique @db.VarChar(40)
-  name              String            @db.VarChar(190)
-  kind              String            @default("industry") @db.VarChar(20)
-  status            String            @default("Draft") @db.VarChar(20)
-  color             String?           @db.VarChar(9)
-  startDate         DateTime?         @db.Date
-  endDate           DateTime?         @db.Date
+  id                Int                @id @default(autoincrement())
+  code              String             @unique @db.VarChar(40)
+  name              String             @db.VarChar(190)
+  kind              String             @default("industry") @db.VarChar(20)
+  status            String             @default("Draft") @db.VarChar(20)
+  color             String?            @db.VarChar(9)
+  startDate         DateTime?          @db.Date
+  endDate           DateTime?          @db.Date
   industries        Json?
   services          Json?
   channels          Json?
-  objective         String?           @db.Text
-  offer             String?           @db.Text
+  objective         String?            @db.Text
+  offer             String?            @db.Text
   targetLeads       Int?
   targetConversions Int?
-  budget            Decimal?          @db.Decimal(18, 2)
+  budget            Decimal?           @db.Decimal(18, 2)
   trialCapacity     Int?
   settings          Json?
   ownerId           Int?
-  notes             String?           @db.Text
+  notes             String?            @db.Text
   // Locked campaigns are visible only to super admins, the owner and users granted access.
-  locked            Boolean           @default(false)
-  createdAt         DateTime          @default(now())
-  updatedAt         DateTime          @updatedAt
-  owner             User?             @relation("CampaignOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  locked            Boolean            @default(false)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  owner             User?              @relation("CampaignOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   leads             Lead[]
   trials            TrialEnrollment[]
   packages          CampaignPackage[]
@@ -2996,7 +3029,9 @@ model SalesCampaign {
   @@map("sales_campaigns")
 }
 
-/** Users allowed into a locked campaign (chosen by a super admin). */
+/**
+ * Users allowed into a locked campaign (chosen by a super admin).
+ */
 model CampaignAccess {
   campaignId Int
   userId     Int
@@ -3264,12 +3299,43 @@ model LeadResearch {
   initialProbability Int?
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
-  lead               Lead?
+  // Compact research form
+  city               String?             @db.VarChar(120)
+  district           String?             @db.VarChar(60)
+  profileUrls        Json?
+  opportunityFlags   Json?
+  researchNotes      String?             @db.Text
+  sourcePlatform     String?             @db.VarChar(40)
+  sourceUrls         Json?
+  // First moment the record was complete; the only thing research targets count. Never changes afterwards.
+  validAt            DateTime?
+  legacy             Boolean             @default(false)
+  legacyStatus       String?             @db.VarChar(30)
+  // Normalised values for duplicate detection
+  nameKey            String?             @db.VarChar(190)
+  phoneKey           String?             @db.VarChar(12)
+  whatsappKey        String?             @db.VarChar(12)
+  emailKey           String?             @db.VarChar(190)
+  domainKey          String?             @db.VarChar(190)
+  urlKeys            String?             @db.Text
+  duplicateReason    String?             @db.Text
+  duplicateById      Int?
+  // Set when the business was already a lead: assignment links to it instead of creating a second lead.
+  linkedLeadId       Int?
+  lead               Lead?               @relation("LeadSource")
+  linkedLead         Lead?               @relation("ResearchLinkedLead", fields: [linkedLeadId], references: [id], onDelete: SetNull)
   emails             LeadEmailActivity[]
   communications     LeadCommunication[]
 
   @@index([researcherId, status])
   @@index([status, submittedAt])
+  @@index([researcherId, validAt])
+  @@index([validAt])
+  @@index([phoneKey])
+  @@index([whatsappKey])
+  @@index([emailKey])
+  @@index([domainKey])
+  @@index([nameKey])
   @@map("lead_research")
 }
 
@@ -3352,4 +3418,209 @@ model LeadProbabilityChange {
 
   @@index([leadId, createdAt])
   @@map("lead_probability_changes")
+}
+
+// ------------------------------------------------------------------ sales performance
+/// Customer calling form (one per lead). Answers are keyed by CALLING_FORM in @dulan/domain.
+model LeadQualification {
+  id            Int       @id @default(autoincrement())
+  leadId        Int       @unique
+  data          Json
+  completedAt   DateTime?
+  completedById Int?
+  updatedById   Int?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  lead          Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@map("lead_qualifications")
+}
+
+/// First successful contact with a lead. The unique lead id means it can only ever count once.
+model LeadContactEvent {
+  id          Int       @id @default(autoincrement())
+  leadId      Int?      @unique
+  leadName    String    @db.VarChar(190)
+  userId      Int
+  campaignId  Int?
+  industry    String?   @db.VarChar(120)
+  callId      Int?
+  contactedAt DateTime
+  voidedAt    DateTime?
+  voidedById  Int?
+  voidReason  String?   @db.Text
+  createdAt   DateTime  @default(now())
+  lead        Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([userId, contactedAt])
+  @@index([contactedAt])
+  @@map("lead_contact_events")
+}
+
+/// A validated win, once per lead. Later purchases are separate deals and never a second win.
+model LeadWinEvent {
+  id         Int       @id @default(autoincrement())
+  leadId     Int?      @unique
+  leadName   String    @db.VarChar(190)
+  userId     Int?
+  dealId     Int?
+  clientId   Int?
+  campaignId Int?
+  industry   String?   @db.VarChar(120)
+  value      Decimal   @default(0) @db.Decimal(18, 2)
+  criterion  String    @db.VarChar(30)
+  wonAt      DateTime
+  voidedAt   DateTime?
+  voidedById Int?
+  voidReason String?   @db.Text
+  createdAt  DateTime  @default(now())
+  lead       Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([userId, wonAt])
+  @@index([wonAt])
+  @@map("lead_win_events")
+}
+
+/// Each time a lead was marked Lost (kept when it is reopened).
+model LeadLostEvent {
+  id          Int       @id @default(autoincrement())
+  leadId      Int?
+  leadName    String    @db.VarChar(190)
+  userId      Int?
+  ownerId     Int?
+  campaignId  Int?
+  industry    String?   @db.VarChar(120)
+  fromStage   String    @db.VarChar(40)
+  category    String    @db.VarChar(60)
+  explanation String    @db.Text
+  details     Json?
+  lostAt      DateTime
+  reopenedAt  DateTime?
+  emailedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  lead        Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([ownerId, lostAt])
+  @@index([lostAt])
+  @@map("lead_lost_events")
+}
+
+model LeadStageHistory {
+  id        Int      @id @default(autoincrement())
+  leadId    Int
+  fromKey   String?  @db.VarChar(40)
+  toKey     String   @db.VarChar(40)
+  userId    Int?
+  ownerId   Int?
+  source    String   @db.VarChar(30)
+  reason    String?  @db.Text
+  enteredAt DateTime
+  lead      Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, enteredAt])
+  @@index([toKey, enteredAt])
+  @@map("lead_stage_history")
+}
+
+model LeadAssignment {
+  id         Int      @id @default(autoincrement())
+  leadId     Int
+  fromUserId Int?
+  toUserId   Int?
+  byUserId   Int?
+  bulk       Boolean  @default(false)
+  reason     String?  @db.Text
+  assignedAt DateTime
+  lead       Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, assignedAt])
+  @@index([toUserId, assignedAt])
+  @@map("lead_assignments")
+}
+
+/// Every scheduled follow-up with its result. leads.nextFollowUpAt remains the next open one.
+model LeadFollowUp {
+  id         Int       @id @default(autoincrement())
+  leadId     Int
+  userId     Int?
+  dueAt      DateTime
+  status     String    @default("pending") @db.VarChar(20)
+  callId     Int?
+  closedAt   DateTime?
+  closedById Int?
+  note       String?   @db.Text
+  createdAt  DateTime  @default(now())
+  lead       Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, status])
+  @@index([userId, dueAt])
+  @@index([status, dueAt])
+  @@map("lead_follow_ups")
+}
+
+/// Employee targets by effective date. A change adds a row, so past reports keep the target of their day.
+model SalesTargetSetting {
+  id            Int      @id @default(autoincrement())
+  type          String   @db.VarChar(20)
+  userId        Int?
+  roleKey       String?  @db.VarChar(60)
+  departmentId  Int?
+  effectiveFrom DateTime @db.Date
+  active        Boolean  @default(true)
+  daily         Int
+  weekly        Int?
+  monthly       Int?
+  workingDays   Int?
+  monthlyWins   Int?
+  followUpPct   Int      @default(100)
+  reason        String?  @db.Text
+  createdById   Int?
+  createdAt     DateTime @default(now())
+
+  @@index([type, userId, effectiveFrom])
+  @@map("sales_target_settings")
+}
+
+/// Monthly and weekly sales plan of one employee. Actuals are always calculated, never stored here.
+model SalesPlan {
+  id             Int      @id @default(autoincrement())
+  userId         Int
+  periodType     String   @db.VarChar(10)
+  periodStart    DateTime @db.Date
+  periodEnd      DateTime @db.Date
+  workingDays    Int?
+  researchTarget Int?
+  contactTarget  Int?
+  winTarget      Int?
+  revenueTarget  Decimal? @db.Decimal(18, 2)
+  followUpTarget Int?
+  meetingTarget  Int?
+  industries     Json?
+  campaignIds    Json?
+  activities     String?  @db.Text
+  carryForward   String?  @db.Text
+  createdById    Int?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([userId, periodType, periodStart])
+  @@map("sales_plans")
+}
+
+/// Researcher's written monthly recap. Its numbers are calculated when it is shown.
+model ResearchRecap {
+  id              Int      @id @default(autoincrement())
+  userId          Int
+  month           String   @db.VarChar(7)
+  areas           String?  @db.Text
+  observations    String?  @db.Text
+  challenges      String?  @db.Text
+  outstanding     String?  @db.Text
+  opportunities   String?  @db.Text
+  recommendations String?  @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([userId, month])
+  @@map("research_recaps")
 }

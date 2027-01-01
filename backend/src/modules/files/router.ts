@@ -20,6 +20,7 @@ import { canAccessCampaignProposal } from '../campaigns/router.js';
 import { canAccessSalesCall } from '../pipeline/router.js';
 import { canAccessResearchFile, canAccessResearchDocument } from '../research/router.js';
 import { canAccessSubscriptionFile } from '../crm/serviceCycles.js';
+import { callEvidenceLocked, validateFollowUpCall, TX_OPTIONS } from '../sales/service.js';
 
 // ------------------------------------------------------------------ storage driver
 export interface Storage { put(key: string, data: Buffer, mime: string): Promise<void>; get(key: string): Promise<Buffer>; }
@@ -146,8 +147,11 @@ filesRouter.post('/', upload.array('files', 10), route(async (req, res) => {
   const files = (req.files as Express.Multer.File[] | undefined) ?? [];
   if (!files.length) throw badRequest('Choose at least one file.');
   const saved = [];
+  // Call evidence: a screenshot of the call log, or a recording.
+  if (body.entityType === 'sales_call' && files.some((f) => !/^(image|audio|video)\//.test(sniffUpload(f.buffer, safeFilename(f.originalname), {}) ?? ''))) throw badRequest('Attach the call screenshot as an image (PNG, JPG or WebP).');
   for (const f of files) saved.push(await saveFile(u, f, body.entityType, body.entityId ?? null, { folderId: body.folderId, visibility: u.kind === 'CLIENT' ? 'client' : 'internal' }));
   await audit(prisma, u.id, 'file.uploaded', body.entityType, body.entityId ?? null, { files: saved.map((s) => ({ id: s.id, name: s.filename, size: s.sizeBytes })) }, req.ip);
+  if (body.entityType === 'sales_call' && body.entityId) await prisma.$transaction((tx) => validateFollowUpCall(tx, body.entityId!), TX_OPTIONS);
   if (body.entityType === USER_DOCUMENT && body.entityId) await notifyAssigned(u, body.entityId, saved.map((s) => s.filename));
   res.status(201).json({ data: saved.map(({ storageKey: _k, ...rest }) => rest) });
 }));
@@ -302,6 +306,7 @@ filesRouter.delete('/:id', route(async (req, res) => {
   const f = await prisma.fileObject.findUnique({ where: { id: intParam(req.params.id) } });
   if (!f || f.deletedAt) throw notFound();
   if (f.uploadedById !== u.id && !(await canAccessEntity(u, f.entityType, f.entityId, true))) throw forbidden();
+  if (f.entityType === 'sales_call' && f.entityId && (await callEvidenceLocked(f.entityId))) throw badRequest('This file is the evidence of a counted call and cannot be deleted. Ask a manager to void the call if it is wrong.');
   await prisma.fileObject.update({ where: { id: f.id }, data: { deletedAt: new Date() } });
   await audit(prisma, u.id, 'file.deleted', f.entityType, f.entityId, { fileId: f.id, name: f.filename }, req.ip);
   res.status(204).end();

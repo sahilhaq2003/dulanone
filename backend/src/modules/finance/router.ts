@@ -8,7 +8,7 @@ import { z } from 'zod';
 import {
   paymentStage, receiptPosting, refundPosting, invoiceStatus, outstanding, calculatePayroll, payrollPosting, trialBalance, profitAndLoss, allocate, toMinor, debit, credit, AccountType, REFERENCE_PREFIXES,
 } from '@dulan/domain';
-import { prisma, Tx, route, intParam, notFound, badRequest, conflict, forbidden, dec, toDec, dateOnly, ymd } from '../../lib/core.js';
+import { prisma, logger, Tx, route, intParam, notFound, badRequest, conflict, forbidden, dec, toDec, dateOnly, ymd } from '../../lib/core.js';
 import { audit, notify, nextNumber, getSetting, setSetting, usersWithPermission } from '../../lib/services.js';
 import { sha256, randomToken } from '../../lib/security.js';
 import { AuthUser, currentUser, can, assertCan, staffOnly, requirePermission } from '../../middleware/auth.js';
@@ -18,6 +18,7 @@ import { renderInvoicePdf } from './pdf.js';
 import { invoiceSchema, issueInvoice, saveDraft, draftInput, previewInvoice, clientBilling, billingOverrideSchema } from './invoices.js';
 import { onInvoicePayment } from '../crm/serviceCycles.js';
 import { userNames } from '../campaigns/service.js';
+import { confirmPaidWins } from '../sales/service.js';
 
 export const financeRouter = Router();
 financeRouter.use('/finance', staffOnly);
@@ -309,11 +310,17 @@ export async function recordReceipt(tx: Tx, u: AuthUser, invoiceId: number, b: {
   return receipt;
 }
 
+/** A verified payment may complete a sale. The receipt stands even if this fails; the background check repeats it. */
+async function paymentsChanged(): Promise<void> {
+  try { await confirmPaidWins(); } catch (e) { logger.error({ err: (e as Error).message }, 'Confirming paid wins failed'); }
+}
+
 financeRouter.post('/finance/invoices/:id/receipts', route(async (req, res) => {
   const u = currentUser(req);
   assertCan(u, 'finance.receipts.manage');
   const b = z.object({ amount: money, date: isoDate, bankAccount: z.string().max(20), reference: z.string().max(190).optional(), method: z.enum(PAYMENT_METHODS).optional(), requestKey: rk }).parse(req.body);
   const r = await prisma.$transaction((tx) => recordReceipt(tx, u, intParam(req.params.id), b));
+  await paymentsChanged();
   res.status(201).json({ data: r });
 }));
 
@@ -384,6 +391,7 @@ financeRouter.post('/finance/payment-submissions/:id/review', route(async (req, 
     await notify({ userIds: people, type: accepted ? 'payment.verified' : 'payment.rejected', title: `Payment ${accepted ? 'verified' : 'rejected'}: ${s.invoice.number}`, body: accepted ? `${s.invoice.client.name} · LKR ${toDec(verified)} · ref ${s.reference}. Verified by ${u.name}.` : `${s.invoice.client.name} · ref ${s.reference}. ${b.note}`, entityType: 'invoice', entityId: s.invoiceId, link: `/finance/invoices/${s.invoiceId}`, dedupeKey: `slip-${s.id}-${b.decision}` }, tx);
     return row;
   });
+  if (b.decision === 'accept') await paymentsChanged();
   res.json({ data: out });
 }));
 

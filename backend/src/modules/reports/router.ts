@@ -9,6 +9,7 @@ import { prisma, route, notFound, dec, toDec, dateOnly, ymd } from '../../lib/co
 import { sendExport, Column } from '../../lib/exports.js';
 import { audit } from '../../lib/services.js';
 import { AuthUser, currentUser, can, assertCan, staffOnly } from '../../middleware/auth.js';
+import { SALES_REPORTS } from '../sales/reports.js';
 import { buildClientReport } from '../social/router.js';
 
 export const reportsRouter = Router();
@@ -156,6 +157,7 @@ const REPORTS: Record<string, ReportDef> = {
       return inv.map((i) => ({ number: i.number, client: i.client.name, issueDate: ymd(i.issueDate), dueDate: ymd(i.dueDate), total: String(i.total), balance: toDec(outstanding(dec(i.total), i.receipts.map((r) => ({ amount: dec(r.amount), voided: !!r.voidJournalId })))) }));
     },
   },
+  ...SALES_REPORTS,
 };
 
 reportsRouter.get('/reports', route(async (req, res) => {

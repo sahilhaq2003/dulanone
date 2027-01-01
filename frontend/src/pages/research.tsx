@@ -1,54 +1,35 @@
 /**
- * Lead research → optional email activity → recommended method → submit for approval.
- * Approvers (role permission `leads.approve`) approve / reject / request
- * corrections; approval creates the pipeline lead automatically.
+ * Lead research. One short form per business; the server checks the mandatory
+ * details and looks for duplicates, and a saved lead can be assigned at once.
+ * There is no approval step. Records from the former approval process keep
+ * their information and show it as history.
  */
-import { ReactNode, useEffect, useRef, useState } from 'react';
+import { KeyboardEvent, ReactNode, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient, QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, BookOpen, CheckCircle2, ChevronDown, ChevronRight, Download, FileSearch, Mail, Megaphone, Package, Paperclip, Pencil, Phone, Plus, Search, Send, ShieldCheck, Trash2, Upload, UserCheck, XCircle } from 'lucide-react';
-import { RESEARCH_SERVICES, EMAIL_REPLY_STATUSES, COMMUNICATION_LABELS, COMMUNICATION_METHODS } from '@dulan/domain';
+import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, Download, ExternalLink, FileSearch, Megaphone, Package, Paperclip, Pencil, Plus, Search, Trash2, Upload, UserCheck, Users2, X, XCircle } from 'lucide-react';
+import { EMAIL_REPLY_STATUSES, isValidSourceUrl, PLACEHOLDER_NAME, researchIssues, safeUrl } from '@dulan/domain';
 import { api, get, post, put, del, download, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { Badge, Button, Card, Confirm, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SearchableSelect, Select, Skeleton, Textarea, statusTone } from '@/components/ui';
-import { RefSelect } from '@/modules/resources/ResourceForm';
+import { Badge, Button, Card, Confirm, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, Pagination, SearchableSelect, Select, Skeleton, Textarea } from '@/components/ui';
 import { cn, fmtDate, fmtDateTime, toLocalInput, fromLocalInput } from '@/lib/utils';
 import { usePersistentState } from '@/lib/usePersistentState';
-import { CommBadges, OutreachActions, OutreachHistory } from '@/modules/leads/LeadParts';
-import { ProbabilityInput } from './leadProfile';
+import { OutreachHistory } from '@/modules/leads/LeadParts';
+import { AssignDialog, IssueList, issuesOf, Selected } from '@/modules/sales/parts';
 import { ResearchDocuments } from './researchDocuments';
 
-const errMsg = (e: unknown) => (e instanceof ApiError && (e.details as { missing?: string[] })?.missing ? `Complete before submitting: ${(e.details as { missing: string[] }).missing.join(' · ')}` : (e as Error).message);
-const STATUS_TONE = (s: string) => (s === 'Pending Approval' || s === 'Corrections Requested' ? 'warning' : statusTone(s));
-const STATUS_HELP: Record<string, string> = {
-  Draft: 'Research the business, add any available contact activity, choose the recommended communication method, then submit for approval.',
-  'Pending Approval': 'Waiting for an approver. The lead is created in the sales pipeline automatically when it is approved.',
-  'Corrections Requested': 'An approver asked for corrections — update the research and submit again.',
-  Approved: 'Approved — the lead is in the sales pipeline and assigned.',
-  Rejected: 'Rejected — no further outreach for this business.',
-};
-const METHOD_LABEL: Record<string, string> = { email: 'Continue email communication (Lead Research Team)', outbound: 'Forward to Outbound Team (telephone)' };
+const errMsg = (e: unknown) => issuesOf(e).join(' ');
+const priorityTone = (p: string) => (p === 'High' ? 'danger' : p === 'Medium' ? 'warning' : 'neutral') as 'danger' | 'warning' | 'neutral';
 
 /* ------------------------------------------------------------------ guide */
 
 const GUIDE_STEPS: { title: string; text: string }[] = [
-  { title: 'Create a research record', text: 'Click “Create new lead”. One record per business — the system warns you if the business already exists in DP ONE.' },
-  { title: 'Business information', text: 'Enter the company, industry, contact person and a phone or WhatsApp number. Add an email address only when one is available, together with the website and social links you checked.' },
-  { title: 'Business research', text: 'Describe the business, its current digital presence, the problems you observed, the opportunities, competitors and your verified findings. Tick the services that fit and set the priority.' },
-  { title: 'Record email activity when available', text: 'This step is optional. If you send an email, record the recipient, subject, full text, time and attachments. No reply yet? Choose “Awaiting Response”.' },
-  { title: 'Recommend the communication method', text: 'Option A keeps the lead with the Lead Research Team by email; Option B forwards it to the Outbound Team for phone calls. Explain why — the approver makes the final decision.' },
-  { title: 'Submit for approval', text: 'The approvers are notified. They approve, reject or request corrections. On approval the lead is created in the sales pipeline automatically and assigned — nothing is typed twice.' },
-  { title: 'After approval', text: 'If the lead is assigned to you for email communication, manage it under “My Leads”: record every email and reply, update the follow-up date and the conversion probability.' },
+  { title: 'Business and contact', text: 'Name, industry, business type, city and a telephone number. Tick “same as phone” when the number is also on WhatsApp. Leave a field empty when the business does not publish it; never invent details.' },
+  { title: 'Digital presence', text: 'Paste the website and profile links you opened, tick what you observed, choose the services that fit and write two or three sentences for the salesperson.' },
+  { title: 'Source', text: 'Every lead needs the link where you found the business. Add more links if you used several. Without a valid source URL the lead stays a draft and does not count.' },
+  { title: 'Save the lead', text: 'The system checks for the same business first. A saved lead counts toward your target and is ready to be assigned to a salesperson straight away. No approval is needed.' },
 ];
-const STATUS_GUIDE: [string, string][] = [
-  ['Draft', 'Still being researched — only you can see and edit it.'],
-  ['Pending Approval', 'Submitted and locked while an approver reviews it.'],
-  ['Corrections Requested', 'Returned to you with notes — fix and submit again.'],
-  ['Approved', 'Lead created in the sales pipeline and assigned.'],
-  ['Rejected', 'Not suitable — the reason is shown on the record.'],
-];
-
 export function ResearchGuide() {
   const [open, setOpen] = useState(() => { try { return localStorage.getItem('researchGuide') !== 'closed'; } catch { return true; } });
   const toggle = () => { const n = !open; setOpen(n); try { localStorage.setItem('researchGuide', n ? 'open' : 'closed'); } catch { /* storage unavailable */ } };
@@ -58,23 +39,12 @@ export function ResearchGuide() {
         <span className="flex items-center gap-2 text-sm font-semibold"><BookOpen className="h-4 w-4 text-primary" />How lead research works</span>
         <span className="flex items-center gap-1 text-xs text-primary">{open ? 'Hide guide' : 'Show guide'}<ChevronDown className={cn('h-4 w-4 transition-transform', open && 'rotate-180')} /></span>
       </button>
-      {open && (
-        <div className="grid gap-4 border-t border-primary/15 p-4 lg:grid-cols-3">
-          <ol className="space-y-3 lg:col-span-2">{GUIDE_STEPS.map((g, i) => (
-            <li key={g.title} className="flex gap-3"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-fg">{i + 1}</span><span><span className="block text-sm font-medium">{g.title}</span><span className="block text-xs leading-relaxed text-subtle">{g.text}</span></span></li>
-          ))}</ol>
-          <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-subtle">What the statuses mean</p>
-            <ul className="space-y-2">{STATUS_GUIDE.map(([st, text]) => <li key={st} className="text-xs"><Badge tone={STATUS_TONE(st)}>{st}</Badge><span className="mt-0.5 block text-subtle">{text}</span></li>)}</ul>
-            <p className="mt-3 rounded-md bg-surface p-2 text-xs text-subtle"><b className="text-fg">Good research</b> is specific and verifiable: what you saw, where, and when. Never invent contact details or claims, and stop contacting anyone who opts out.</p>
-          </div>
-        </div>
-      )}
+      {open && <ol className="grid gap-3 border-t border-primary/15 p-4 md:grid-cols-2">{GUIDE_STEPS.map((g, i) => (
+        <li key={g.title} className="flex gap-3"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-fg">{i + 1}</span><span><span className="block text-sm font-medium">{g.title}</span><span className="block text-xs text-subtle">{g.text}</span></span></li>
+      ))}</ol>}
     </section>
   );
 }
-
-/* ------------------------------------------------------------------ list / dashboard */
 
 /** Shortcuts to the package catalogue and campaigns, shown when the role has been given access. */
 function SalesResources() {
@@ -97,149 +67,141 @@ function SalesResources() {
   );
 }
 
-/** Super admins choose which roles may approve researched leads (e.g. Marketing Manager). */
-function LeadApprovers() {
-  const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState<number | null>(null);
-  const q = useQuery({ queryKey: ['research-approvers'], queryFn: () => get<{ data: { id: number; name: string; canApprove: boolean; users: { id: number; name: string }[] }[] }>('/research/approvers'), enabled: open });
-  async function toggle(id: number, canApprove: boolean, name: string) {
-    setBusy(id);
-    try { await put(`/research/approvers/${id}`, { canApprove }); toast.success(canApprove ? `${name} can now approve leads` : `${name} can no longer approve leads`); await qc.invalidateQueries({ queryKey: ['research-approvers'] }); }
-    catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
-  }
-  const roles = q.data?.data ?? [];
-  const on = roles.filter((r) => r.canApprove);
-  return (
-    <Card title="Lead approvers" actions={<Button size="sm" variant="outline" onClick={() => setOpen(!open)}>{open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{open ? 'Hide' : 'Manage'}</Button>}>
-      <p className="text-sm text-subtle">Choose which roles can approve, reject or return researched leads. Super admins can always approve. Everyone in a chosen role is notified of new submissions.</p>
-      {open && (q.isError ? <ErrorState error={q.error} retry={() => q.refetch()} /> : q.isLoading ? <Skeleton className="mt-3 h-40" /> : (
-        <>
-          <p className="mt-3 text-xs text-subtle">{on.length ? `Approvers now: Super Administrator, ${on.map((r) => r.name).join(', ')}` : 'Only super admins can approve right now.'}</p>
-          <ul className="mt-2 divide-y divide-border">{roles.map((r) => (
-            <li key={r.id} className="flex items-center justify-between gap-3 py-2">
-              <span className="min-w-0"><span className="flex items-center gap-2 text-sm font-medium">{r.name}{r.canApprove && <Badge tone="success"><UserCheck className="h-3 w-3" />Approver</Badge>}</span>
-                <span className="block truncate text-xs text-subtle">{r.users.length ? r.users.map((x) => x.name).join(', ') : 'No active users in this role'}</span></span>
-              <Button size="sm" variant={r.canApprove ? 'outline' : 'primary'} loading={busy === r.id} onClick={() => toggle(r.id, !r.canApprove, r.name)}>{r.canApprove ? 'Remove' : 'Allow approval'}</Button>
-            </li>
-          ))}</ul>
-        </>
-      ))}
-    </Card>
-  );
-}
+/* ------------------------------------------------------------------ list / dashboard */
 
-const NO_RESEARCH_FILTERS = { scope: 'mine', status: '', q: '', campaign: '', priority: '', comm: '', assignedTo: '', from: '', to: '' };
+interface Options { industries: string[]; services: string[]; campaigns: { id: number; name: string }[]; salespeople: { id: number; name: string }[]; researchers: { id: number; name: string }[]; stages: { key: string; name: string }[]; platforms: string[]; opportunities: string[] }
+const useOptions = () => useQuery({ queryKey: ['research-options'], queryFn: () => get<{ data: Options }>('/research/options'), staleTime: 300_000 });
+interface ListData { data: any[]; counts: { drafts: number; total: number; assigned: number; unassigned: number }; campaigns: { id: number; name: string }[]; reviewer: boolean; total: number; page: number; pages: number; can: { create: boolean; assign: boolean; bulkAssign: boolean; reassign: boolean; bulkReassign: boolean } }
+
+const NO_RESEARCH_FILTERS = { scope: 'mine', status: '', q: '', researcher: '', industry: '', location: '', campaign: '', service: '', priority: '', assignedTo: '', stage: '', from: '', to: '' };
 export function ResearchHome({ embedded }: { embedded?: boolean }) {
   const { me } = useAuth();
   const nav = useNavigate();
+  const qc = useQueryClient();
   const [sp, setSp] = useSearchParams();
-  const [f, setF] = usePersistentState('research', NO_RESEARCH_FILTERS);
+  const [f, setF] = usePersistentState('research-leads', NO_RESEARCH_FILTERS);
   const [page, setPage] = useState(1);
-  const setFilter = (next: Partial<typeof NO_RESEARCH_FILTERS>) => { setPage(1); setF((x) => ({ ...x, ...next })); };
-  // A link such as ?scope=all&status=Pending Approval opens that view once; after that the saved filters apply.
+  const [selected, setSelected] = useState<Map<number, Selected>>(new Map());
+  const [assigning, setAssigning] = useState<Selected[] | null>(null);
+  const [picking, setPicking] = useState(false);
+  const setFilter = (next: Partial<typeof NO_RESEARCH_FILTERS>) => { setPage(1); setSelected(new Map()); setF((x) => ({ ...x, ...next })); };
+  // A link such as ?scope=all&status=unassigned opens that view once; after that the saved filters apply.
   useEffect(() => {
     const scope = sp.get('scope'), status = sp.get('status');
     if (scope === null && status === null) return;
-    setFilter({ ...NO_RESEARCH_FILTERS, scope: scope === 'all' ? 'all' : 'mine', status: status ?? '' });
+    setFilter({ ...NO_RESEARCH_FILTERS, scope: scope === 'all' ? 'all' : 'mine', status: ['draft', 'assigned', 'unassigned', 'rejected'].includes(status ?? '') ? status! : '' });
     const rest = new URLSearchParams(sp); rest.delete('scope'); rest.delete('status');
     setSp(rest, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sp]);
-  const { scope, status, q } = f;
+  const list = useQuery({ queryKey: ['research', f, page], queryFn: () => get<ListData>('/research', { ...f, page }), placeholderData: keepPreviousData });
+  const o = useOptions().data?.data;
+  const d = list.data, all = f.scope === 'all', c = d?.counts;
+  const canSelect = !!d && Object.entries(d.can).some(([k, v]) => k !== 'create' && v);
+  const allowed = (rows: Selected[]) => { const fresh = rows.filter((r) => !r.ownerId).length, moving = rows.length - fresh; return !!d && rows.length > 0 && (!fresh || (fresh > 1 ? d.can.bulkAssign : d.can.assign)) && (!moving || (moving > 1 ? d.can.bulkReassign : d.can.reassign)); };
+  const pickable = (r: any) => r.status === 'Active';
+  const toSel = (r: any): Selected => ({ researchId: r.id, leadId: r.leadId, ownerId: r.ownerId, name: r.companyName });
+  const toggle = (r: any) => setSelected((m) => { const n = new Map(m); if (n.has(r.id)) n.delete(r.id); else n.set(r.id, toSel(r)); return n; });
+  const visible = (d?.data ?? []).filter(pickable), allVisible = visible.length > 0 && visible.every((r) => selected.has(r.id));
+  const toggleVisible = () => setSelected((m) => { const n = new Map(m); for (const r of visible) if (allVisible) n.delete(r.id); else n.set(r.id, toSel(r)); return n; });
+  async function selectFiltered() {
+    setPicking(true);
+    try {
+      const r = await get<{ data: { id: number; companyName: string; leadId: number | null; ownerId: number | null }[]; truncated: boolean }>('/research', { ...f, idsOnly: '1' });
+      setSelected(new Map(r.data.map((x) => [x.id, { researchId: x.id, leadId: x.leadId, ownerId: x.ownerId, name: x.companyName }])));
+      if (r.truncated) toast.info('The first 1,000 matching leads are selected.');
+    } catch (e) { toast.error(errMsg(e)); } finally { setPicking(false); }
+  }
   const filtersActive = (Object.keys(NO_RESEARCH_FILTERS) as (keyof typeof NO_RESEARCH_FILTERS)[]).some((k) => k !== 'scope' && f[k] !== '');
-  const list = useQuery({ queryKey: ['research', f, page], queryFn: () => get<{ data: any[]; campaigns: { id: number; name: string }[]; counts: Record<string, number>; approver: boolean; reviewer: boolean; total: number; pages: number }>('/research', { ...f, page }), placeholderData: keepPreviousData });
-  const [busy, setBusy] = useState(false);
-  const d = list.data;
-  const create = async () => { setBusy(true); try { const r = await post<{ data: { id: number } }>('/research', {}); nav(`/research/${r.data.id}`); } catch (e) { toast.error(errMsg(e)); } finally { setBusy(false); } };
-  const c = d?.counts ?? {};
-  const hour = new Date().getHours();
+  const hour = new Date().getHours(), rows = [...selected.values()];
+  const pick = (key: keyof typeof NO_RESEARCH_FILTERS, label: string, options: { value: string; label: string }[], placeholder: string) => <div className="w-full sm:w-44" role="group" aria-label={label}><SearchableSelect value={f[key]} onChange={(v) => setFilter({ [key]: v })} options={options} placeholder={placeholder} searchPlaceholder={`Search ${label.toLowerCase()}…`} /></div>;
+  const names = (xs?: { id: number; name: string }[]) => (xs ?? []).map((x) => ({ value: String(x.id), label: x.name })), words = (xs?: string[]) => (xs ?? []).map((x) => ({ value: x, label: x }));
   return (
     <div className="space-y-4">
-      <PageHeader title={embedded ? `${hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'}, ${me?.name.split(' ')[0] ?? ''}` : 'Lead research'}
-        description="Research potential customers, record any available contact activity, recommend the communication method and submit for approval."
-        actions={<Button loading={busy} onClick={create}><Plus className="h-4 w-4" />Create new lead</Button>} />
-      <ResearchGuide />
-      <SalesResources />
-      <ResearchDocuments mode="researcher" />
-      {me?.isAdmin && <LeadApprovers />}
+      <PageHeader title={embedded ? `${hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'}, ${me?.name.split(' ')[0] ?? ''}` : 'Lead research'} description="Record potential customers with their source. A saved lead is ready for assignment immediately."
+        actions={<div className="flex flex-wrap gap-2"><Link to="/sales/performance/me?type=research"><Button variant="outline">My targets</Button></Link>{d?.can.create && <Button onClick={() => nav('/research/new')}><Plus className="h-4 w-4" />Add research lead</Button>}</div>} />
+      {!all && <><ResearchGuide /><SalesResources /><ResearchDocuments mode="researcher" /></>}
       {d?.reviewer && (
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant={scope === 'mine' ? 'primary' : 'outline'} onClick={() => setFilter({ scope: 'mine' })}>My research</Button>
-          <Button size="sm" variant={scope === 'all' && !status ? 'primary' : 'outline'} onClick={() => setFilter({ scope: 'all', status: '' })}>All research</Button>
-          <Button size="sm" variant={scope === 'all' && status === 'Pending Approval' ? 'primary' : 'outline'} onClick={() => setFilter({ scope: 'all', status: 'Pending Approval' })}><ShieldCheck className="h-4 w-4" />Pending approval</Button>
+          <Button size="sm" variant={!all ? 'primary' : 'outline'} aria-pressed={!all} onClick={() => setFilter({ scope: 'mine' })}>My research</Button>
+          <Button size="sm" variant={all ? 'primary' : 'outline'} aria-pressed={all} onClick={() => setFilter({ scope: 'all' })}>All research</Button>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Kpi label="Drafts" value={c.Draft ?? 0} info="Research you have started but not yet submitted." icon={<Pencil />} onClick={() => setFilter({ status: 'Draft' })} />
-        <Kpi label="Pending approval" value={c['Pending Approval'] ?? 0} info="Submitted and waiting for an approver’s decision." tone={c['Pending Approval'] ? 'warning' : undefined} icon={<ShieldCheck />} onClick={() => setFilter({ status: 'Pending Approval' })} />
-        <Kpi label="Corrections requested" value={c['Corrections Requested'] ?? 0} info="Returned by an approver — open it, read the note and resubmit." tone={c['Corrections Requested'] ? 'warning' : undefined} icon={<AlertTriangle />} onClick={() => setFilter({ status: 'Corrections Requested' })} />
-        <Kpi label="Approved" value={c.Approved ?? 0} info="Approved and created as a lead in the sales pipeline." tone="success" icon={<CheckCircle2 />} onClick={() => setFilter({ status: 'Approved' })} />
-        <Kpi label="Rejected" value={c.Rejected ?? 0} info="Not taken forward — the reason is on the record." icon={<XCircle />} onClick={() => setFilter({ status: 'Rejected' })} />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Kpi label="Researched leads" value={c?.total ?? '—'} icon={<FileSearch />} onClick={() => setFilter({ status: '' })} info="Complete leads with a source URL." />
+        <Kpi label="Unassigned" value={c?.unassigned ?? '—'} tone={c?.unassigned ? 'warning' : undefined} icon={<Users2 />} onClick={() => setFilter({ status: 'unassigned' })} />
+        <Kpi label="Assigned" value={c?.assigned ?? '—'} tone="success" icon={<UserCheck />} onClick={() => setFilter({ status: 'assigned' })} />
+        <Kpi label={all ? 'My drafts' : 'Incomplete drafts'} value={c?.drafts ?? '—'} icon={<Pencil />} onClick={() => setFilter({ scope: 'mine', status: 'draft' })} info="Drafts do not count toward the target." />
       </div>
-      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-        <div className="relative sm:w-80"><Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-subtle" /><Input className="pl-8" placeholder="Search company, contact, email, phone…" value={q} onChange={(e) => setFilter({ q: e.target.value })} /></div>
-        <Select className="sm:w-56" aria-label="Status" value={status} onChange={(e) => setFilter({ status: e.target.value })}><option value="">All statuses</option>{['Draft', 'Pending Approval', 'Corrections Requested', 'Approved', 'Rejected'].map((s) => <option key={s}>{s}</option>)}</Select>
-        <div className="sm:w-52"><SearchableSelect value={f.campaign} onChange={(campaign) => setFilter({ campaign })} placeholder="All campaigns" searchPlaceholder="Search campaign…" options={[{ value: 'none', label: 'No campaign' }, ...(d?.campaigns ?? []).map((x) => ({ value: String(x.id), label: x.name }))]} /></div>
-        <Select className="sm:w-auto" aria-label="Priority" value={f.priority} onChange={(e) => setFilter({ priority: e.target.value })}><option value="">All priorities</option>{['High', 'Medium', 'Low'].map((x) => <option key={x}>{x}</option>)}</Select>
-        <Select className="sm:w-auto" aria-label="Communication status" value={f.comm} onChange={(e) => setFilter({ comm: e.target.value })}><option value="">All communication</option>{COMMUNICATION_METHODS.map((m) => <option key={m} value={m}>{COMMUNICATION_LABELS[m].sent}</option>)}<option value="none">Nothing recorded</option></Select>
-        <Button size="sm" variant={f.assignedTo === 'none' ? 'secondary' : 'ghost'} aria-pressed={f.assignedTo === 'none'} onClick={() => setFilter({ assignedTo: f.assignedTo === 'none' ? '' : 'none' })}>Unassigned</Button>
-        {d?.reviewer && f.assignedTo !== 'none' && <div className="sm:w-48"><RefSelect resource="users" placeholder="Assigned to anyone" value={Number(f.assignedTo) || null} onChange={(v) => setFilter({ assignedTo: v ? String(v) : '' })} /></div>}
-        <span className="flex items-center gap-1 text-xs text-subtle">Added<Input type="date" className="w-auto" aria-label="Added from" value={f.from} max={f.to || undefined} onChange={(e) => setFilter({ from: e.target.value })} />–<Input type="date" className="w-auto" aria-label="Added to" value={f.to} min={f.from || undefined} onChange={(e) => setFilter({ to: e.target.value })} /></span>
-        {filtersActive && <Button size="sm" variant="ghost" onClick={() => setFilter({ ...NO_RESEARCH_FILTERS, scope })}><XCircle className="h-4 w-4" />Reset filters</Button>}
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-2">
+        <div className="relative w-full sm:w-64"><Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-subtle" /><Input className="pl-8" aria-label="Search research" placeholder="Search business, ID, phone, email…" value={f.q} onChange={(e) => setFilter({ q: e.target.value })} /></div>
+        <Select className="w-auto" aria-label="Assignment status" value={f.status} onChange={(e) => setFilter({ status: e.target.value })}><option value="">All statuses</option><option value="unassigned">Unassigned</option><option value="assigned">Assigned</option><option value="draft">Drafts</option><option value="rejected">Rejected (history)</option></Select>
+        {all && pick('researcher', 'Researcher', names(o?.researchers), 'All researchers')}
+        {pick('industry', 'Industry', words(o?.industries), 'All industries')}
+        <Input className="w-36" aria-label="Location" placeholder="Location" value={f.location} onChange={(e) => setFilter({ location: e.target.value })} />
+        {pick('campaign', 'Campaign', [{ value: 'none', label: 'No campaign' }, ...names(d?.campaigns)], 'All campaigns')}
+        {pick('service', 'Recommended service', words(o?.services), 'All services')}
+        <Select className="w-auto" aria-label="Priority" value={f.priority} onChange={(e) => setFilter({ priority: e.target.value })}><option value="">All priorities</option>{['High', 'Medium', 'Low'].map((x) => <option key={x}>{x}</option>)}</Select>
+        {!!o?.salespeople.length && pick('assignedTo', 'Assigned employee', names(o.salespeople), 'All salespeople')}
+        <Select className="w-auto" aria-label="Sales stage" value={f.stage} onChange={(e) => setFilter({ stage: e.target.value })}><option value="">All sales stages</option>{(o?.stages ?? []).map((s) => <option key={s.key} value={s.key}>{s.name}</option>)}</Select>
+        <span className="flex items-center gap-1 text-xs text-subtle">Research date<Input type="date" className="w-auto" aria-label="Research date from" value={f.from} max={f.to || undefined} onChange={(e) => setFilter({ from: e.target.value })} />–<Input type="date" className="w-auto" aria-label="Research date to" value={f.to} min={f.from || undefined} onChange={(e) => setFilter({ to: e.target.value })} /></span>
+        {filtersActive && <Button size="sm" variant="ghost" onClick={() => setFilter({ ...NO_RESEARCH_FILTERS, scope: f.scope })}><XCircle className="h-4 w-4" />Reset filters</Button>}
       </div>
+      {canSelect && !!d?.data.length && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <label className="inline-flex items-center gap-2"><input type="checkbox" className="h-4 w-4" checked={allVisible} disabled={!visible.length} onChange={toggleVisible} />Select all on this page</label>
+          <Button size="sm" variant="ghost" loading={picking} onClick={selectFiltered}>Select all that match the filters</Button>
+          {rows.length > 0 && <><Badge tone="primary">{rows.length} selected</Badge><Button size="sm" disabled={!allowed(rows)} onClick={() => setAssigning(rows)}><UserCheck className="h-4 w-4" />{rows.every((r) => r.ownerId) ? 'Reassign' : 'Assign'}</Button><Button size="sm" variant="ghost" onClick={() => setSelected(new Map())}>Clear selection</Button>{!allowed(rows) && <span className="text-xs text-subtle">Your role does not allow this selection.</span>}</>}
+        </div>
+      )}
       {list.isError ? <ErrorState error={list.error} retry={() => list.refetch()} /> : list.isLoading ? <Skeleton className="h-48" /> : !d?.data.length ? (
-        <EmptyState icon={<FileSearch className="h-8 w-8" />} title={filtersActive ? 'Nothing matches' : 'No research yet'} body={filtersActive ? 'Try other filters.' : 'Use “Create new lead” — one record per business.'} />
+        <EmptyState icon={<FileSearch className="h-8 w-8" />} title={filtersActive ? 'Nothing matches' : 'No research yet'} body={filtersActive ? 'Try other filters.' : 'Use “Add research lead”: one record per business.'} />
       ) : (
         <>
           <div className="hidden overflow-x-auto rounded-lg border border-border bg-surface md:block">
             <table className="w-full text-sm">
-              <thead className="border-b border-border bg-muted/50 text-xs text-subtle"><tr>{['Company', 'Status', 'Priority', 'Method', 'Campaign', 'Outreach', scope === 'all' ? 'Researcher' : 'Updated', 'Lead'].map((h) => <th key={h} className="px-3 py-2 text-left font-medium">{h}</th>)}</tr></thead>
+              <thead className="border-b border-border bg-muted/50 text-xs text-subtle"><tr>{canSelect && <th className="w-8 px-3 py-2"><span className="sr-only">Select</span></th>}{['Business', 'Assignment', 'Sales stage', 'Priority', 'Industry / type', 'Location', 'Phone', 'Recommended services', 'Source', 'Campaign', 'Researcher', 'Research date'].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 text-left font-medium">{h}</th>)}</tr></thead>
               <tbody>{d.data.map((r) => (
                 <tr key={r.id} className="cursor-pointer border-b border-border last:border-0 hover:bg-muted/40" onClick={() => nav(`/research/${r.id}`)}>
-                  <td className="px-3 py-2.5"><p className="font-medium">{r.companyName}</p><p className="text-xs text-subtle">{r.referenceNo} · {[r.industry, r.contactPerson].filter(Boolean).join(' · ')}</p></td>
-                  <td className="px-3 py-2.5"><Badge tone={STATUS_TONE(r.status)}>{r.status}</Badge></td>
-                  <td className="px-3 py-2.5"><Badge tone={r.priority === 'High' ? 'danger' : r.priority === 'Medium' ? 'warning' : 'neutral'}>{r.priority}</Badge></td>
-                  <td className="px-3 py-2.5 text-xs">{(r.finalMethod ?? r.recommendedMethod) === 'email' ? <span className="inline-flex items-center gap-1"><Mail className="h-3.5 w-3.5" />Email</span> : (r.finalMethod ?? r.recommendedMethod) === 'outbound' ? <span className="inline-flex items-center gap-1"><Phone className="h-3.5 w-3.5" />Outbound</span> : '—'}{r.finalMethod && <span className="block text-subtle">final</span>}</td>
-                  <td className="px-3 py-2.5 text-xs">{r.campaign ?? <span className="text-subtle">No campaign</span>}</td>
-                  <td className="px-3 py-2.5"><CommBadges comm={r.comm} /></td>
-                  <td className="px-3 py-2.5 text-xs">{scope === 'all' ? r.researcher : fmtDate(r.updatedAt)}</td>
-                  <td className="px-3 py-2.5 text-xs">{r.lead ? <span>{r.lead.referenceNo}<span className="block text-subtle">{r.assignedTo}</span></span> : '—'}</td>
+                  {canSelect && <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}><input type="checkbox" className="h-4 w-4" aria-label={`Select ${r.companyName}`} disabled={!pickable(r)} checked={selected.has(r.id)} onChange={() => toggle(r)} /></td>}
+                  <td className="min-w-[180px] px-3 py-2.5"><Link to={`/research/${r.id}`} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>{r.companyName}</Link><p className="text-xs text-subtle">{r.referenceNo}{r.legacy ? ' · legacy record' : ''}</p></td>
+                  <td className="px-3 py-2.5 text-xs"><AssignmentBadge r={r} />{r.assignedTo && <span className="mt-0.5 block text-subtle">{r.assignedTo}{r.assignedAt ? ` · ${fmtDate(r.assignedAt)}` : ''}</span>}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-xs">{r.stage ?? '—'}</td>
+                  <td className="px-3 py-2.5"><Badge tone={priorityTone(r.priority)}>{r.priority}</Badge></td>
+                  <td className="px-3 py-2.5 text-xs">{r.industry ?? '—'}<span className="block text-subtle">{r.businessType}</span></td>
+                  <td className="px-3 py-2.5 text-xs">{[r.city, r.district].filter(Boolean).join(', ') || '—'}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-xs">{r.phone ?? '—'}</td>
+                  <td className="max-w-[200px] px-3 py-2.5 text-xs">{r.services.join(', ') || '—'}</td>
+                  <td className="px-3 py-2.5 text-xs">{r.sourcePlatform ?? '—'}<SourceLinks urls={r.sourceUrls} short /></td>
+                  <td className="px-3 py-2.5 text-xs">{r.campaign ?? '—'}</td>
+                  <td className="px-3 py-2.5 text-xs">{r.researcher}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-xs">{fmtDate(r.researchedAt)}</td>
                 </tr>
               ))}</tbody>
             </table>
           </div>
           <div className="space-y-2 md:hidden">{d.data.map((r) => (
-            <Link key={r.id} to={`/research/${r.id}`} className="block rounded-lg border border-border bg-surface p-3 text-sm">
-              <div className="flex items-start justify-between gap-2"><p className="font-medium">{r.companyName}</p><Badge tone={STATUS_TONE(r.status)}>{r.status}</Badge></div>
-              <p className="mt-0.5 text-xs text-subtle">{r.referenceNo} · {r.priority} · {r.emails} email(s){r.lead ? ` · ${r.lead.referenceNo}` : ''}</p>
-            </Link>
+            <div key={r.id} className="flex items-start gap-3 rounded-lg border border-border bg-surface p-3 text-sm">
+              {canSelect && <input type="checkbox" className="mt-1 h-4 w-4" aria-label={`Select ${r.companyName}`} disabled={!pickable(r)} checked={selected.has(r.id)} onChange={() => toggle(r)} />}
+              <Link to={`/research/${r.id}`} className="min-w-0 flex-1"><span className="flex items-start justify-between gap-2"><b className="font-medium">{r.companyName}</b><AssignmentBadge r={r} /></span>
+                <span className="mt-0.5 block text-xs text-subtle">{[r.referenceNo, r.industry, r.city, r.assignedTo, r.stage].filter(Boolean).join(' · ')}</span></Link>
+            </div>
           ))}</div>
-          {d.pages > 1 && <div className="flex items-center justify-end gap-2 text-sm"><Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button><span className="text-subtle">Page {page} of {d.pages}</span><Button size="sm" variant="outline" disabled={page >= d.pages} onClick={() => setPage(page + 1)}>Next</Button></div>}
+          <Pagination page={page} pages={d.pages} onPage={setPage} />
         </>
       )}
+      <AssignDialog rows={assigning ?? []} open={!!assigning} onOpenChange={(x) => !x && setAssigning(null)} onDone={() => { setSelected(new Map()); for (const k of ['research', 'pipeline', 'my-leads', 'sales-performance']) void qc.invalidateQueries({ queryKey: [k] }); }} />
     </div>
   );
 }
+const AssignmentBadge = ({ r }: { r: { status: string; assignment: string | null } }) => <Badge tone={r.assignment === 'Assigned' ? 'success' : r.assignment === 'Unassigned' ? 'warning' : r.status === 'Rejected' ? 'danger' : 'neutral'}>{r.assignment ?? r.status}</Badge>;
+/** Saved links open only when they are plain http(s) addresses. */
+export function SourceLinks({ urls, short }: { urls: string[]; short?: boolean }) {
+  const list = (short ? urls.slice(0, 1) : urls).map((x) => ({ x, href: safeUrl(x) }));
+  return <>{list.map(({ x, href }) => (href ? <a key={x} href={href} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className={cn('flex items-center gap-1 text-primary hover:underline', short && 'text-xs')}><span className="truncate" style={{ maxWidth: short ? 150 : undefined }}>{x.replace(/^https?:\/\/(www\.)?/, '')}</span><ExternalLink className="h-3 w-3 shrink-0" aria-hidden /></a> : <span key={x} className="block break-words text-subtle">{x}</span>))}{short && urls.length > 1 && <span className="text-subtle">+{urls.length - 1} more</span>}</>;
+}
 
 /* ------------------------------------------------------------------ form */
-
-type F = Record<string, any>;
-const KEYS = ['companyName', 'industry', 'businessType', 'address', 'contactPerson', 'designation', 'phone', 'whatsapp', 'email', 'website', 'facebook', 'instagram', 'linkedin', 'description', 'digitalPresence', 'problems', 'opportunities', 'competitors', 'findings', 'services', 'priority', 'recommendedMethod', 'methodReason', 'campaignId'] as const;
-const pick = (r: F): F => Object.fromEntries(KEYS.map((k) => [k, r[k] ?? (k === 'services' ? [] : k === 'campaignId' || k === 'recommendedMethod' ? null : '')]));
-
-function Section({ title, step, children, defaultOpen = true, done, guide }: { title: string; step: string; children: ReactNode; defaultOpen?: boolean; done?: boolean; guide?: string }) {
-  const [open, setOpen] = useState(defaultOpen);
-  return (
-    <section className="rounded-lg border border-border bg-surface">
-      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left">
-        <span className="flex items-center gap-2 text-base font-semibold"><span className={cn('flex h-6 w-6 items-center justify-center rounded-full text-xs', done ? 'bg-success text-white' : 'bg-primary/10 text-primary')}>{done ? '✓' : step}</span>{title}</span>
-        <ChevronDown className={cn('h-4 w-4 text-subtle transition-transform', open && 'rotate-180')} />
-      </button>
-      {open && <div className="border-t border-border p-4">{guide && <p className="mb-4 flex gap-2 rounded-md bg-muted/50 p-2.5 text-xs leading-relaxed text-subtle"><BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" /><span>{guide}</span></p>}{children}</div>}
-    </section>
-  );
-}
 
 /**
  * After a delete: take the record out of every cached research list at once (no reload, no stale row),
@@ -253,145 +215,184 @@ function dropResearchFromCache(qc: QueryClient, id: number) {
     old && Array.isArray(old.data) ? { ...old, data: old.data.filter((x) => x.id !== id), total: typeof old.total === 'number' ? Math.max(0, old.total - 1) : old.total } : old);
   void qc.invalidateQueries({ predicate: (q) => isList(q.queryKey) || q.queryKey[0] === 'me-dashboard' || q.queryKey[0] === 'role-dashboard' });
 }
+type F = Record<string, any>;
+const TEXT = ['companyName', 'industry', 'businessType', 'city', 'district', 'address', 'phone', 'whatsapp', 'contactPerson', 'email', 'website', 'facebook', 'instagram', 'researchNotes', 'sourcePlatform'] as const;
+const blank = (keep: F = {}): F => ({ ...Object.fromEntries(TEXT.map((k) => [k, ''])), profileUrls: [], opportunityFlags: [], services: [], sourceUrls: [''], campaignId: null, priority: 'Medium', ...keep });
+const fromRecord = (r: any): F => ({ ...Object.fromEntries(TEXT.map((k) => [k, r[k] ?? ''])), companyName: r.companyName === PLACEHOLDER_NAME ? '' : r.companyName, profileUrls: r.profileUrls ?? [], opportunityFlags: r.opportunityFlags ?? [], services: r.services ?? [], sourceUrls: r.sourceUrls?.length ? r.sourceUrls : [''], campaignId: r.campaignId, priority: r.priority });
+const toBody = (f: F) => ({ ...f, profileUrls: f.profileUrls.filter((x: string) => x.trim()), sourceUrls: f.sourceUrls.filter((x: string) => x.trim()) });
+interface Match { kind: string; referenceNo: string; name: string; location: string | null; owner: string | null; status: string; strength: 'confirmed' | 'possible'; reasons: string[] }
 
 export function ResearchForm() {
   const { id } = useParams();
+  // Changing between records (or to a new one) starts with a clean form.
+  return <ResearchEditor key={id} id={id!} />;
+}
+function ResearchEditor({ id }: { id: string }) {
+  const isNew = id === 'new';
   const nav = useNavigate();
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ['research', 'detail', id], queryFn: () => get<{ data: any }>(`/research/${id}`) });
+  const q = useQuery({ queryKey: ['research', 'detail', id], queryFn: () => get<{ data: any }>(`/research/${id}`), enabled: !isNew });
   const r = q.data?.data;
-  const [f, setF] = useState<F | null>(null);
+  const options = useOptions();
+  const o = options.data?.data;
+  const [f, setF] = useState<F | null>(isNew ? blank() : null);
+  const [same, setSame] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState(false);
+  const [editing, setEditing] = useState(isNew);
+  const [busy, setBusy] = useState('');
+  const [tried, setTried] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [matches, setMatches] = useState<Match[]>([]);
+  const [dup, setDup] = useState<{ matches: Match[]; confirmed: boolean; canOverride: boolean; again: boolean } | null>(null);
+  const [dupReason, setDupReason] = useState('');
+  const [assign, setAssign] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (r && !dirty) setF(pick(r)); }, [r]); // eslint-disable-line react-hooks/exhaustive-deps
+  const first = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (r && !dirty) { const x = fromRecord(r); setF(x); setSame(!!x.phone && x.phone === x.whatsapp); if (r.status === 'Draft' && r.can.edit) setEditing(true); } }, [r]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The same business is looked up while typing, so a duplicate shows before the rest of the form is filled in.
+  const probe = JSON.stringify(f && editing ? [f.companyName, f.phone, same ? f.phone : f.whatsapp, f.email, f.website, f.city, f.sourceUrls] : null);
+  useEffect(() => {
+    if (!f || !editing || !(f.companyName.trim().length > 2 || f.phone.replace(/\D/g, '').length > 8)) { setMatches([]); return; }
+    let live = true;
+    const t = setTimeout(() => { post<{ data: Match[] }>('/research/duplicates', { id: isNew ? undefined : Number(id), name: f.companyName, phone: f.phone, whatsapp: same ? f.phone : f.whatsapp, email: f.email, website: f.website, city: f.city, address: f.address, sourceUrls: f.sourceUrls.filter((x: string) => x.trim()) }).then((x) => live && setMatches(x.data)).catch(() => undefined); }, 600);
+    return () => { live = false; clearTimeout(t); };
+  }, [probe]); // eslint-disable-line react-hooks/exhaustive-deps
   if (q.isError) return <ErrorState error={q.error} retry={() => q.refetch()} />;
-  if (!r || !f) return <div className="space-y-3"><Skeleton className="h-10 w-80" /><Skeleton className="h-64" /></div>;
-  const ro = !r.can.edit;
-  const set = (k: string, v: unknown) => { setF((x) => ({ ...x!, [k]: v })); setDirty(true); };
-  const T = (k: string, label: string, o: { area?: boolean; type?: string; required?: boolean; placeholder?: string; help?: string; wide?: boolean } = {}) => (
-    <div className={o.wide ? 'sm:col-span-2' : undefined}>
-      <Field label={label} required={o.required} help={o.help}>
-        {o.area ? <Textarea value={f[k] ?? ''} disabled={ro} placeholder={o.placeholder} onChange={(e) => set(k, e.target.value)} className="min-h-[80px]" />
-          : <Input type={o.type ?? 'text'} value={f[k] ?? ''} disabled={ro} placeholder={o.placeholder} onChange={(e) => set(k, e.target.value)} />}
-      </Field>
+  if (!f || (!isNew && !r)) return <div className="space-y-3"><Skeleton className="h-10 w-80" /><Skeleton className="h-64" /></div>;
+  const set = (patch: F) => { setF((x) => ({ ...x!, ...patch })); setDirty(true); };
+  const body = { ...toBody(f), whatsapp: same ? f.phone : f.whatsapp };
+  const issues = researchIssues(body as never), errorOf = (k: string) => (tried ? issues.find((i) => i.field === k)?.message : undefined);
+  const active = r?.status === 'Active';
+
+  async function save(submit: boolean, again = false, extra: F = {}) {
+    setProblems([]);
+    if (submit || active) { setTried(true); if (issues.length) { setProblems(issues.map((i) => i.message)); return; } }
+    setBusy(again ? 'again' : submit ? 'save' : 'draft');
+    try {
+      const payload = { ...body, submit, ...extra };
+      const saved = isNew ? await post<{ data: { id: number; referenceNo: string } }>('/research', payload) : await put<{ data: { id: number; referenceNo: string } }>(`/research/${id}`, payload);
+      setDirty(false); setDup(null); setDupReason('');
+      toast.success(submit ? `${saved.data.referenceNo} saved and ready for assignment` : active ? 'Changes saved' : 'Draft saved. It does not count until it is complete.');
+      void qc.invalidateQueries({ predicate: (x) => (x.queryKey[0] === 'research' && x.queryKey[1] !== 'detail') || x.queryKey[0] === 'sales-performance' });
+      if (again) {
+        // The next business usually comes from the same search: keep area, campaign and source platform.
+        if (!isNew) { nav('/research/new'); return; }
+        setF(blank({ industry: f!.industry, city: f!.city, district: f!.district, campaignId: f!.campaignId, sourcePlatform: f!.sourcePlatform })); setSame(false); setTried(false); setMatches([]); first.current?.focus(); window.scrollTo({ top: 0 });
+      } else if (isNew) nav(`/research/${saved.data.id}`, { replace: true });
+      else { if (active || submit) setEditing(false); await q.refetch(); }
+    } catch (e) {
+      const d = e instanceof ApiError ? (e.details as { matches?: Match[]; canOverride?: boolean } | undefined) : undefined;
+      if (d?.matches && submit) setDup({ matches: d.matches, confirmed: (e as ApiError).code === 'DUPLICATE_BUSINESS', canOverride: !!d.canOverride, again });
+      else setProblems(issuesOf(e));
+    } finally { setBusy(''); }
+  }
+  const text = (k: (typeof TEXT)[number], label: string, x: { required?: boolean; type?: string; placeholder?: string; list?: string; help?: string } = {}) => (
+    <Field label={label} required={x.required} htmlFor={`r-${k}`} error={errorOf(k)} help={x.help}><Input id={`r-${k}`} ref={k === 'companyName' ? first : undefined} type={x.type ?? 'text'} list={x.list} autoFocus={isNew && k === 'companyName'} placeholder={x.placeholder} value={f[k]} onChange={(e) => set({ [k]: e.target.value })} /></Field>
+  );
+  const toggleIn = (k: string, v: string) => set({ [k]: f[k].includes(v) ? f[k].filter((x: string) => x !== v) : [...f[k], v] });
+  const actions = editing && (
+    <div className="flex flex-wrap items-center gap-2">
+      {active ? <><Button loading={busy === 'draft'} onClick={() => save(false)}>Save changes</Button><Button variant="outline" onClick={() => { setF(fromRecord(r)); setDirty(false); setEditing(false); setProblems([]); }}>Cancel</Button></>
+        : <><Button loading={busy === 'save'} disabled={!!busy} onClick={() => save(true)}>Save lead</Button><Button variant="outline" loading={busy === 'again'} disabled={!!busy} onClick={() => save(true, true)}><Plus className="h-4 w-4" />Save and add another</Button><Button variant="ghost" loading={busy === 'draft'} disabled={!!busy} onClick={() => save(false)}>Save as draft</Button></>}
     </div>
   );
-  async function save(quiet = false) {
-    const body: F = { ...f, campaignId: f?.campaignId ?? null };
-    for (const k of Object.keys(body)) if (typeof body[k] === 'string' && body[k] === '' && k !== 'companyName') body[k] = null;
-    if (!String(body.companyName ?? '').trim()) body.companyName = 'New research';
-    await put(`/research/${r.id}`, body);
-    setDirty(false);
-    if (!quiet) toast.success('Saved');
-  }
-  const run = async (fn: () => Promise<unknown>, ok: string) => { setBusy(true); try { await fn(); toast.success(ok); setDirty(false); await q.refetch(); } catch (e) { toast.error(errMsg(e)); } finally { setBusy(false); } };
-  async function uploadAttachments(list: FileList | null) {
-    if (!list?.length) return;
-    const fd = new FormData(); fd.set('entityType', 'lead_research'); fd.set('entityId', String(r.id)); Array.from(list).forEach((x) => fd.append('files', x));
-    await run(() => api('/files', { method: 'POST', body: fd }), 'Attachment uploaded');
-    if (fileRef.current) fileRef.current.value = '';
-  }
-  const businessDone = !!(f.companyName && f.companyName !== 'New research' && f.industry && f.contactPerson && (f.phone || f.whatsapp));
-  const researchDone = !!(f.description && f.problems && f.findings && f.services?.length);
   return (
-    <div className="space-y-4">
-      <PageHeader
-        breadcrumbs={<Link to="/research" className="text-xs text-subtle hover:text-primary">Lead research</Link>}
-        title={<span className="flex flex-wrap items-center gap-2">{r.companyName}<Badge tone={STATUS_TONE(r.status)}>{r.status}</Badge></span>}
-        description={`${r.referenceNo} · researcher ${r.names[r.researcherId] ?? '—'} · created ${fmtDate(r.createdAt)}${r.submittedAt ? ` · submitted ${fmtDateTime(r.submittedAt)}` : ''}`}
-        actions={<div className="flex flex-wrap gap-2">
-          {r.can.remove && <Button variant="outline" size="sm" onClick={() => setConfirmDelete(true)}><Trash2 className="h-4 w-4" />{r.status === 'Draft' ? 'Delete draft' : 'Delete'}</Button>}
-          {r.can.edit && <Button variant="outline" size="sm" loading={busy} disabled={!dirty} onClick={() => run(() => save(true), 'Saved')}>Save draft</Button>}
-          {r.can.submit && <Button size="sm" loading={busy} onClick={() => run(async () => { if (dirty) await save(true); await post(`/research/${r.id}/submit`); }, 'Submitted for approval — approvers notified')}><Send className="h-4 w-4" />Submit for approval</Button>}
-          {r.can.approve && <Button size="sm" onClick={() => setReview(true)}><ShieldCheck className="h-4 w-4" />Review & decide</Button>}
-          {r.lead && <Link to={`/sales/leads/${r.lead.id}`}><Button size="sm" variant="outline">Open lead {r.lead.referenceNo}</Button></Link>}
-        </div>}
-      />
-      <div className={cn('flex items-start gap-2 rounded-lg border p-3 text-sm', r.status === 'Approved' ? 'border-success/40 bg-success/5' : r.status === 'Rejected' ? 'border-danger/40 bg-danger/5' : r.status === 'Draft' ? 'border-primary/30 bg-primary/5' : 'border-warning/40 bg-warning/5')}>
-        {r.status === 'Approved' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" /> : r.status === 'Rejected' ? <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-danger" /> : <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />}
-        <div>
-          <p>{STATUS_HELP[r.status]}</p>
-          {r.reviewNotes && r.status !== 'Approved' && <p className="mt-1"><b>{r.status === 'Rejected' ? 'Reason' : 'Approver note'}:</b> {r.reviewNotes} <span className="text-xs text-subtle">— {r.names[r.reviewedById] ?? ''} {fmtDateTime(r.reviewedAt)}</span></p>}
-          {r.status === 'Approved' && <p className="mt-1 text-xs">Approved by <b>{r.names[r.approvedById]}</b> on {fmtDateTime(r.approvedAt)} · assigned to <b>{r.names[r.assignedToId]}</b> · {METHOD_LABEL[r.finalMethod]} · {r.priority} priority · initial probability {r.initialProbability}%{r.approvalRemarks ? ` · “${r.approvalRemarks}”` : ''}</p>}
-        </div>
-      </div>
-      {(r.duplicates?.leads.length > 0 || r.duplicates?.clients.length > 0) && r.status !== 'Approved' && (
-        <div className="rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"><p className="flex items-center gap-1.5 font-medium text-warning"><AlertTriangle className="h-4 w-4" />Possible duplicate</p>
-          <p className="mt-0.5 text-xs">{r.duplicates.leads.map((l: any) => `Lead ${l.referenceNo} “${l.name}”${l.owner ? ` (owner ${l.owner.name})` : ''}`).concat(r.duplicates.clients.map((c: any) => `Client ${c.referenceNo} “${c.name}”`)).join(' · ')}. On approval the existing lead is linked instead of creating a new one.</p></div>
-      )}
-      {dirty && <p className="text-xs text-warning">Unsaved changes</p>}
+    <div className="mx-auto max-w-5xl space-y-4">
+      <PageHeader breadcrumbs={<Link to="/research" className="text-xs text-subtle hover:text-primary">Lead research</Link>} title={isNew ? 'New research lead' : <span className="flex flex-wrap items-center gap-2">{r.companyName}<AssignmentBadge r={r} />{r.legacy && <Badge>Legacy record</Badge>}</span>}
+        description={isNew ? 'Required fields are marked with *. Research ID, your name and the date are added automatically.' : `${r.referenceNo} · ${r.names[r.researcherId] ?? ''}${r.employeeNo ? ` (${r.employeeNo})` : ''} · created ${fmtDateTime(r.createdAt)}${r.validAt ? ` · completed ${fmtDateTime(r.validAt)}` : ''}`}
+        actions={!isNew && <div className="flex flex-wrap gap-2">
+          {r.can.openLead && <Link to={`/sales/leads/${r.lead.id}`}><Button size="sm" variant="outline">Open sales lead</Button></Link>}
+          {(r.can.assign || r.can.reassign) && <Button size="sm" onClick={() => setAssign(true)}><UserCheck className="h-4 w-4" />{r.can.reassign ? 'Reassign' : 'Assign'}</Button>}
+          {r.can.edit && !editing && <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="h-4 w-4" />Edit</Button>}
+          {r.can.remove && <Button size="sm" variant="ghost" className="text-danger" onClick={() => setConfirmDelete(true)}><Trash2 className="h-4 w-4" />Delete</Button>}
+        </div>} />
+      {editing ? (
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void save(!active); }}>
+          <IssueList issues={problems} title="The lead was not saved" />
+          <Card title="1. Business and contact">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {text('companyName', 'Business name', { required: true })}{text('industry', 'Industry', { required: true, list: 'r-industries' })}{text('businessType', 'Business type', { required: true, placeholder: 'Restaurant, clinic, shop…' })}
+              {text('city', 'City / area', { required: true })}{text('district', 'District')}{text('address', 'Address')}
+              {text('phone', 'Phone', { required: true, type: 'tel' })}
+              <Field label="WhatsApp" htmlFor="r-whatsapp"><Input id="r-whatsapp" type="tel" value={same ? f.phone : f.whatsapp} disabled={same} onChange={(e) => set({ whatsapp: e.target.value })} /><label className="mt-1 flex items-center gap-1.5 text-xs text-subtle"><input type="checkbox" checked={same} onChange={(e) => { setSame(e.target.checked); setDirty(true); }} />Same as phone</label></Field>
+              {text('contactPerson', 'Contact person')}{text('email', 'Email', { type: 'email' })}
+            </div>
+            <datalist id="r-industries">{o?.industries.map((x) => <option key={x} value={x} />)}</datalist>
+            {matches.length > 0 && <div className="mt-3 rounded-md border border-warning/40 bg-warning/5 p-3 text-sm"><p className="mb-1 flex items-center gap-1.5 font-medium text-warning"><AlertTriangle className="h-4 w-4" aria-hidden />Potential duplicate business found.</p><MatchList matches={matches} /></div>}
+          </Card>
+          <Card title="2. Digital presence">
+            <div className="grid gap-3 sm:grid-cols-3">{text('website', 'Website', { placeholder: 'https://…' })}{text('facebook', 'Facebook page')}{text('instagram', 'Instagram')}</div>
+            <UrlList label="Other profile links" values={f.profileUrls} onChange={(v) => set({ profileUrls: v })} />
+            <Choices legend="What you observed" options={o?.opportunities ?? []} value={f.opportunityFlags} onToggle={(v) => toggleIn('opportunityFlags', v)} />
+            <Choices legend="Recommended services" required error={errorOf('services')} options={[...new Set([...(o?.services ?? []), ...f.services])]} value={f.services} onToggle={(v) => toggleIn('services', v)} />
+            <div className="mt-3"><Field label="Short research notes" required htmlFor="r-notes" help="Two or three sentences the salesperson can use on the first call." error={errorOf('researchNotes')}><Textarea id="r-notes" className="min-h-[70px]" maxLength={2000} value={f.researchNotes} onChange={(e) => set({ researchNotes: e.target.value })} /></Field></div>
+          </Card>
+          <Card title="3. Source and campaign">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Source platform" required error={errorOf('sourcePlatform')}><Select aria-label="Source platform" value={f.sourcePlatform} onChange={(e) => set({ sourcePlatform: e.target.value })}><option value="">Choose…</option>{(o?.platforms ?? []).map((x) => <option key={x}>{x}</option>)}</Select></Field>
+              <Field label="Related campaign"><SearchableSelect value={f.campaignId ? String(f.campaignId) : ''} onChange={(v) => set({ campaignId: v ? Number(v) : null })} placeholder="No campaign" options={(r?.campaigns ?? o?.campaigns ?? []).map((x: { id: number; name: string }) => ({ value: String(x.id), label: x.name }))} /></Field>
+              <Field label="Lead priority"><Select aria-label="Lead priority" value={f.priority} onChange={(e) => set({ priority: e.target.value })}>{['High', 'Medium', 'Low'].map((x) => <option key={x}>{x}</option>)}</Select></Field>
+            </div>
+            <UrlList label="Source URLs" required values={f.sourceUrls} onChange={(v) => set({ sourceUrls: v.length ? v : [''] })} error={errorOf('sourceUrls')} />
+          </Card>
+          <div className="sticky bottom-0 z-10 -mx-1 border-t border-border bg-bg/95 px-1 py-3 backdrop-blur">{actions}</div>
+        </form>
+      ) : <ResearchView r={r} />}
+      {!isNew && <History r={r} onChange={() => void q.refetch()} />}
+      <Modal open={!!dup} onOpenChange={(x) => !x && setDup(null)} title="Potential duplicate business found" description={dup?.confirmed ? 'This business already exists in the system. A duplicate does not count toward the target.' : 'A business with the same name exists. Is this a different business?'}
+        footer={<><Button variant="outline" onClick={() => setDup(null)}>Back to the form</Button>{dup && !dup.confirmed && <Button loading={!!busy} onClick={() => save(true, dup.again, { acknowledgeDuplicates: true })}>Different business, save it</Button>}{dup?.confirmed && dup.canOverride && <Button loading={!!busy} disabled={dupReason.trim().length < 5} onClick={() => save(true, dup.again, { duplicateReason: dupReason.trim() })}>Save as a separate lead</Button>}</>}>
+        <div className="space-y-3"><MatchList matches={dup?.matches ?? []} />
+          {dup?.confirmed && (dup.canOverride ? <Field label="Why is this a separate lead?" required htmlFor="dup-reason"><Textarea id="dup-reason" placeholder="e.g. Separate branch with its own manager" value={dupReason} onChange={(e) => setDupReason(e.target.value)} /></Field> : <p className="text-sm text-subtle">If it is a separate branch or company, save it as a draft and ask a manager to confirm it.</p>)}</div>
+      </Modal>
+      {r && <AssignDialog open={assign} onOpenChange={setAssign} rows={[{ researchId: r.id, leadId: r.lead?.id ?? null, ownerId: r.lead?.ownerId ?? null, name: r.companyName }]} onDone={() => { void q.refetch(); void qc.invalidateQueries({ queryKey: ['pipeline'] }); }} />}
+      {r && <Confirm open={confirmDelete} onOpenChange={setConfirmDelete} danger confirmLabel="Delete" title="Delete this research?" body={r.lead ? 'The research record is removed. The sales lead and its history are kept.' : 'The record is removed from the research list.'} onConfirm={async () => { await del(`/research/${r.id}`); toast.success('Research deleted'); dropResearchFromCache(qc, r.id); nav('/research'); }} />}
+    </div>
+  );
+}
 
-      <Section step="1" title="Business information" done={businessDone} guide="Who the customer is and how to reach them. Use the business’s public details only. Company, industry, contact person and a phone or WhatsApp number are required. Email is optional. The system checks for existing leads and clients with the same name, phone or email.">
-        <div className="grid gap-3 sm:grid-cols-2">
-          {T('companyName', 'Company name', { required: true })}
-          {T('industry', 'Industry', { required: true, placeholder: 'e.g. Hardware, Tourism, Retail' })}
-          {T('businessType', 'Business type', { placeholder: 'e.g. Retail shop, Hotel, Distributor' })}
-          {T('contactPerson', 'Contact person', { required: true })}
-          {T('designation', 'Designation')}
-          {T('email', 'Email address (optional)', { type: 'email' })}
-          {T('phone', 'Phone number', { type: 'tel', help: 'Phone or WhatsApp is required.' })}
-          {T('whatsapp', 'WhatsApp number', { type: 'tel' })}
-          {T('address', 'Business address', { area: true, wide: true })}
-          {T('website', 'Website URL', { type: 'url', placeholder: 'https://' })}
-          {T('facebook', 'Facebook URL', { type: 'url' })}
-          {T('instagram', 'Instagram URL', { type: 'url' })}
-          {T('linkedin', 'LinkedIn URL', { type: 'url' })}
-          <Field label="Campaign (optional)"><Select value={f.campaignId ?? ''} disabled={ro} onChange={(e) => set('campaignId', e.target.value ? Number(e.target.value) : null)}><option value="">No campaign</option>{r.campaigns.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
-        </div>
-      </Section>
+const KIND: Record<string, string> = { research: 'Research', lead: 'Sales lead', client: 'Customer' };
+const MatchList = ({ matches }: { matches: Match[] }) => <ul className="space-y-1 text-sm">{matches.map((m) => <li key={m.kind + m.referenceNo} className="flex flex-wrap items-center gap-x-2"><Badge tone={m.strength === 'confirmed' ? 'danger' : 'warning'}>{KIND[m.kind] ?? m.kind}</Badge><b className="font-medium">{m.name}</b><span className="text-xs text-subtle">{[m.referenceNo, m.location, m.status, m.owner].filter(Boolean).join(' · ')} ({m.reasons.join(', ')})</span></li>)}</ul>;
+function Choices({ legend, options, value, onToggle, required, error }: { legend: string; options: string[]; value: string[]; onToggle: (v: string) => void; required?: boolean; error?: string }) {
+  return <fieldset className="mt-3"><legend className="text-xs font-medium text-subtle">{legend}{required && <span className="text-danger"> *</span>}</legend>
+    <div className="mt-1 flex flex-wrap gap-1.5">{options.map((x) => <label key={x} className={cn('inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs', value.includes(x) ? 'border-primary bg-primary/10' : 'border-border')}><input type="checkbox" checked={value.includes(x)} onChange={() => onToggle(x)} />{x}</label>)}</div>{error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}</fieldset>;
+}
+function UrlList({ label, values, onChange, required, error }: { label: string; values: string[]; onChange: (v: string[]) => void; required?: boolean; error?: string }) {
+  const rows = values.length ? values : [];
+  const enter = (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); onChange([...rows, '']); } };
+  return <div className="mt-3 space-y-1.5"><p className="text-xs font-medium text-subtle">{label}{required && <span className="text-danger"> *</span>}</p>
+    {rows.map((v, i) => { const bad = v.trim() !== '' && !isValidSourceUrl(v); return <div key={i}><div className="flex gap-2"><Input aria-label={`${label} ${i + 1}`} aria-invalid={bad} placeholder="https://…" value={v} onKeyDown={enter} onChange={(e) => onChange(rows.map((x, j) => (j === i ? e.target.value : x)))} />{(rows.length > 1 || !required) && <Button type="button" size="icon" variant="ghost" aria-label={`Remove link ${i + 1}`} onClick={() => onChange(rows.filter((_, j) => j !== i))}><X className="h-4 w-4" /></Button>}</div>{bad && <p className="text-xs text-warning">Enter the full link, starting with https://</p>}</div>; })}
+    <Button type="button" size="sm" variant="ghost" onClick={() => onChange([...rows, ''])}><Plus className="h-4 w-4" />Add link</Button>{error && <p role="alert" className="text-xs text-danger">{error}</p>}</div>;
+}
+const Row = ({ k, v }: { k: string; v?: ReactNode }) => <div><dt className="text-xs text-subtle">{k}</dt><dd className="break-words text-sm">{v || '—'}</dd></div>;
+/** Everything the researcher recorded. Also shown to the salesperson on the lead page. */
+export function ResearchFacts({ r }: { r: any }) {
+  const link = (x?: string | null) => (x ? <SourceLinks urls={[x]} /> : null);
+  return (
+    <div className="space-y-3">
+      <dl className="grid gap-3 sm:grid-cols-3"><Row k="Industry" v={r.industry} /><Row k="Business type" v={r.businessType} /><Row k="Location" v={[r.city, r.district].filter(Boolean).join(', ')} /><Row k="Address" v={r.address} /><Row k="Phone" v={r.phone} /><Row k="WhatsApp" v={r.whatsapp} /><Row k="Contact person" v={r.contactPerson} /><Row k="Email" v={r.email} /><Row k="Priority" v={r.priority} /><Row k="Website" v={link(r.website)} /><Row k="Facebook" v={link(r.facebook)} /><Row k="Instagram" v={link(r.instagram)} />{r.profileUrls?.length > 0 && <Row k="Other profiles" v={<SourceLinks urls={r.profileUrls} />} />}<Row k="Source platform" v={r.sourcePlatform} /><Row k="Source URLs" v={r.sourceUrls?.length ? <SourceLinks urls={r.sourceUrls} /> : 'Not recorded (legacy record)'} /></dl>
+      {r.opportunityFlags?.length > 0 && <div><p className="text-xs text-subtle">Observed</p><p className="mt-1 flex flex-wrap gap-1">{r.opportunityFlags.map((x: string) => <Badge key={x} tone="warning">{x}</Badge>)}</p></div>}
+      <div><p className="text-xs text-subtle">Recommended services</p><p className="mt-1 flex flex-wrap gap-1">{(r.services ?? []).map((x: string) => <Badge key={x} tone="primary">{x}</Badge>)}</p></div>
+      {r.researchNotes && <div><p className="text-xs text-subtle">Research notes</p><p className="whitespace-pre-wrap text-sm">{r.researchNotes}</p></div>}
+    </div>
+  );
+}
+const ResearchView = ({ r }: { r: any }) => <Card title="Research">{<ResearchFacts r={r} />}<p className="mt-3 text-xs text-subtle">Campaign: {r.campaigns.find((c: any) => c.id === r.campaignId)?.name ?? 'None'}</p></Card>;
 
-      <Section step="2" title="Business research" done={researchDone} guide="Your evidence for why this business needs us. Separate what you verified from assumptions. Describe the problems you actually observed (e.g. no website, inactive Facebook page, poor reviews) and the opportunity. Tick every service that fits and set the priority: High = clear need and reachable decision-maker. Attach screenshots or PDFs as proof.">
-        <div className="grid gap-3 sm:grid-cols-2">
-          {T('description', 'Business description', { area: true, required: true, wide: true })}
-          {T('digitalPresence', 'Existing digital presence', { area: true, wide: true, placeholder: 'Website, social pages, Google Maps, reviews, activity…' })}
-          {T('problems', 'Identified business problems', { area: true, required: true })}
-          {T('opportunities', 'Potential business opportunities', { area: true })}
-          {T('competitors', 'Competitor information', { area: true })}
-          {T('findings', 'Research findings', { area: true, required: true, placeholder: 'Verified observations and sources. Mark anything not verified.' })}
-          <div className="sm:col-span-2">
-            <p className="mb-1.5 text-xs font-medium text-subtle">Recommended services <span className="text-danger">*</span></p>
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{RESEARCH_SERVICES.map((s) => {
-              const on = (f.services ?? []).includes(s);
-              return <label key={s} className={cn('flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors', on ? 'border-primary bg-primary/5 text-primary' : 'border-border hover:bg-muted/50', ro && 'cursor-default opacity-80')}><input type="checkbox" checked={on} disabled={ro} onChange={() => set('services', on ? f.services.filter((x: string) => x !== s) : [...(f.services ?? []), s])} />{s}</label>;
-            })}</div>
-          </div>
-          <Field label="Lead priority" required><Select value={f.priority || 'Medium'} disabled={ro} onChange={(e) => set('priority', e.target.value)}>{['High', 'Medium', 'Low'].map((p) => <option key={p}>{p}</option>)}</Select></Field>
-          <div>
-            <p className="mb-1 text-xs font-medium text-subtle">Supporting attachments</p>
-            {!ro && <><input ref={fileRef} type="file" multiple className="sr-only" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv" onChange={(e) => uploadAttachments(e.target.files)} /><Button type="button" size="sm" variant="outline" onClick={() => fileRef.current?.click()}><Upload className="h-4 w-4" />Upload files</Button></>}
-            <div className="mt-2 flex flex-wrap gap-1.5">{r.files.map((fl: any) => <FileChip key={fl.id} f={fl} />)}{!r.files.length && <span className="text-xs text-subtle">No attachments</span>}</div>
-          </div>
-        </div>
-      </Section>
-
-      <Section step="3" title="Customer communication (optional)" done={r.communications.some((x: any) => x.status === 'confirmed')} guide="Record a WhatsApp message, email or contact form only after you have sent it. An email is not required to submit this research. If you send one, record it here exactly as sent, with the sent time and any attachment (screenshot or .eml/PDF). If the customer has not replied, keep “Awaiting Response”. When a reply arrives, update the reply status, content and date. Add a new record for every further email so the full history is kept.">
-        <div className="mb-4 space-y-3 rounded-lg border border-border p-3">
-          <p className="flex flex-wrap items-center gap-2 text-sm font-medium">First contact<CommBadges comm={r.comm} /></p>
-          {r.can.addEmail && <OutreachActions basePath={`/research/${r.id}`} whatsapp={f.whatsapp || f.phone} comm={r.comm} onChange={() => q.refetch()} />}
-          <OutreachHistory rows={r.communications} />
-        </div>
-        <EmailActivities emails={r.emails} canAdd={r.can.addEmail} basePath={`/research/${r.id}/emails`} defaultRecipient={f.email} onChange={() => q.refetch()} />
-      </Section>
-
-      <Section step="4" title="Recommended communication method" done={!!f.recommendedMethod && (f.methodReason ?? '').length >= 5} guide="Your recommendation for how this customer should be handled next. Choose email if the customer is responsive by email or prefers it; choose the Outbound Team if a phone conversation is the better next step. Always explain why. The approver decides the final method and the responsible employee.">
-        <fieldset disabled={ro} className="space-y-2">
-          <legend className="sr-only">Recommended communication method</legend>
-          {(['email', 'outbound'] as const).map((m) => (
-            <label key={m} className={cn('flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm transition-colors', f.recommendedMethod === m ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted/40')}>
-              <input type="radio" name="method" className="mt-1" checked={f.recommendedMethod === m} onChange={() => set('recommendedMethod', m)} />
-              <span><b>{m === 'email' ? 'Option A — Continue email communication' : 'Option B — Forward to Outbound Team'}</b><span className="block text-xs text-subtle">{m === 'email' ? 'The Lead Research Team keeps managing this lead by email.' : 'The Outbound Sales Team contacts the customer by telephone.'}</span></span>
-            </label>
-          ))}
-          <Field label="Reason for this recommendation" required><Textarea value={f.methodReason ?? ''} onChange={(e) => set('methodReason', e.target.value)} placeholder="e.g. Customer replied asking for a call / prefers email / decision-maker reachable by phone" /></Field>
-          <p className="text-xs text-subtle">This is a recommendation — the approver makes the final assignment.</p>
-        </fieldset>
-      </Section>
-
-      <ReviewModal open={review} onOpenChange={setReview} r={r} onDone={() => { setReview(false); q.refetch(); }} />
-      <Confirm open={confirmDelete} onOpenChange={setConfirmDelete} title={r.status === 'Draft' ? 'Delete this draft?' : 'Delete this research record?'} body={r.status === 'Draft' ? 'The draft, its email records and attachments are deleted.' : 'The research record and its attachments are deleted. If it became a lead, the lead and its email history are kept. A copy stays in the Activity Log.'} danger confirmLabel="Delete" onConfirm={async () => { await del(`/research/${r.id}`); toast.success(r.status === 'Draft' ? 'Draft deleted' : 'Research deleted'); nav('/research'); dropResearchFromCache(qc, r.id); }} />
+const OLD_TEXT: [string, string][] = [['description', 'Business description'], ['digitalPresence', 'Digital presence'], ['problems', 'Business problems'], ['opportunities', 'Opportunities'], ['competitors', 'Competitors'], ['findings', 'Findings'], ['methodReason', 'Recommended communication'], ['approvalRemarks', 'Approval remarks'], ['reviewRemarks', 'Review remarks']];
+function History({ r, onChange }: { r: any; onChange: () => void }) {
+  const old = OLD_TEXT.filter(([k]) => r[k]);
+  const formerly = r.legacyStatus && r.legacyStatus !== 'Draft';
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      {r.assignment && <Card title="Assignment" className="lg:col-span-2">{r.lead?.ownerId ? <p className="text-sm">{r.names[r.lead.ownerId]} · {r.lead.stage.name}{r.lead.assignedAt ? ` · since ${fmtDateTime(r.lead.assignedAt)}` : ''}</p> : <p className="text-sm text-subtle">Not assigned yet.</p>}
+        {r.assignments.length > 0 && <ul className="mt-2 divide-y divide-border text-sm">{r.assignments.map((a: any) => <li key={a.id} className="py-1.5">{a.from ? `${a.from} → ${a.to ?? 'Unassigned'}` : `Assigned to ${a.to}`}<span className="text-xs text-subtle"> · {fmtDateTime(a.at)}{a.by ? ` by ${a.by}` : ''}{a.reason ? ` · ${a.reason}` : ''}</span></li>)}</ul>}</Card>}
+      {r.duplicateReason && <Card title="Authorised as a separate lead" className="lg:col-span-2"><p className="text-sm">{r.duplicateReason}<span className="text-xs text-subtle"> · {r.names[r.duplicateById]}</span></p></Card>}
+      {(old.length > 0 || formerly) && <Card title="Earlier research and approval" description="Recorded before the approval step was removed. Kept as history." className="lg:col-span-2">
+        {formerly && <p className="mb-2 text-sm">Former status: <Badge>{r.legacyStatus}</Badge>{r.approvedAt ? ` Approved ${fmtDateTime(r.approvedAt)}${r.approvedById ? ` by ${r.names[r.approvedById]}` : ''}.` : ''}</p>}
+        <dl className="grid gap-3 sm:grid-cols-2">{old.map(([k, label]) => <div key={k}><dt className="text-xs font-semibold text-subtle">{label}</dt><dd className="whitespace-pre-wrap break-words text-sm">{r[k]}</dd></div>)}</dl></Card>}
+      {r.communications.length > 0 && <Card title="Earlier communication"><OutreachHistory rows={r.communications} /></Card>}
+      {r.emails.length > 0 && <Card title="Earlier emails"><EmailActivities emails={r.emails} canAdd={false} basePath={`/research/${r.id}/emails`} onChange={onChange} canDelete={() => false} /></Card>}
+      {r.files.length > 0 && <Card title="Attachments"><div className="flex flex-wrap gap-1.5">{r.files.map((x: any) => <FileChip key={x.id} f={x} />)}</div></Card>}
     </div>
   );
 }
@@ -465,42 +466,3 @@ export function EmailActivities({ emails, canAdd, basePath, defaultRecipient, on
   );
 }
 
-/* ------------------------------------------------------------------ approval */
-
-function ReviewModal({ open, onOpenChange, r, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; r: any; onDone: () => void }) {
-  const [decision, setDecision] = useState<'approve' | 'corrections' | 'reject'>('approve');
-  const [f, setF] = useState({ finalMethod: r.recommendedMethod ?? 'outbound', assignedToId: null as number | null, priority: r.priority ?? 'Medium', initialProbability: 10, remarks: '', campaignId: r.campaignId as number | null });
-  const [busy, setBusy] = useState(false);
-  async function submit() {
-    setBusy(true);
-    try {
-      const res = await post<{ data?: { lead: { referenceNo: string }; linked: boolean } }>(`/research/${r.id}/review`, decision === 'approve' ? { decision, ...f, assignedToId: f.assignedToId ?? undefined } : { decision, remarks: f.remarks });
-      toast.success(decision === 'approve' ? `Approved — ${res.data?.linked ? 'linked to existing' : 'created'} lead ${res.data?.lead.referenceNo}; employee notified` : decision === 'reject' ? 'Lead rejected' : 'Corrections requested');
-      onDone();
-    } catch (e) { toast.error(errMsg(e)); } finally { setBusy(false); }
-  }
-  return (
-    <Modal open={open} onOpenChange={onOpenChange} title={`Review: ${r.companyName}`} description="Either approver can decide. Approval creates the sales pipeline lead and notifies the responsible employee." wide
-      footer={<><Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button><Button variant={decision === 'reject' ? 'danger' : 'primary'} loading={busy} disabled={f.remarks.trim().length < 3 || (decision === 'approve' && !f.assignedToId)} onClick={submit}>{decision === 'approve' ? 'Approve & create lead' : decision === 'reject' ? 'Reject' : 'Request corrections'}</Button></>}>
-      <div className="mb-4 grid grid-cols-3 gap-2">{([['approve', 'Approve', CheckCircle2], ['corrections', 'Request corrections', Pencil], ['reject', 'Reject', XCircle]] as const).map(([v, l, I]) => (
-        <button key={v} type="button" onClick={() => setDecision(v)} className={cn('flex flex-col items-center gap-1 rounded-lg border p-3 text-sm transition-colors', decision === v ? (v === 'reject' ? 'border-danger bg-danger/5 text-danger' : 'border-primary bg-primary/5 text-primary') : 'border-border hover:bg-muted/40')}><I className="h-5 w-5" />{l}</button>
-      ))}</div>
-      <div className="mb-3 rounded-md bg-muted/40 p-3 text-xs">
-        <p><b>Researcher recommends:</b> {METHOD_LABEL[r.recommendedMethod] ?? '—'}{r.methodReason ? ` — ${r.methodReason}` : ''}</p>
-        <p className="mt-1"><b>Services:</b> {(r.services ?? []).join(', ') || '—'} · <b>Emails recorded:</b> {r.emails.length} ({r.emails.filter((x: any) => x.replyStatus === 'Replied').length} replied)</p>
-      </div>
-      {decision === 'approve' ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Final communication method" required><Select value={f.finalMethod} onChange={(e) => setF({ ...f, finalMethod: e.target.value })}><option value="email">Email — Lead Research Team</option><option value="outbound">Telephone — Outbound Sales Team</option></Select></Field>
-          <Field label="Responsible employee" required><RefSelect resource="users" value={f.assignedToId} onChange={(v) => setF({ ...f, assignedToId: v })} placeholder="Choose employee…" /></Field>
-          <Field label="Lead priority" required><Select value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value })}>{['High', 'Medium', 'Low'].map((p) => <option key={p}>{p}</option>)}</Select></Field>
-          <Field label="Campaign"><Select value={f.campaignId ?? ''} onChange={(e) => setF({ ...f, campaignId: e.target.value ? Number(e.target.value) : null })}><option value="">No campaign</option>{r.campaigns.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
-          <div className="sm:col-span-2"><ProbabilityInput value={f.initialProbability} max={99} onChange={(v) => setF({ ...f, initialProbability: v })} label="Initial conversion probability" /></div>
-          <div className="sm:col-span-2"><Field label="Approval remarks" required><Textarea value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field></div>
-        </div>
-      ) : (
-        <Field label={decision === 'reject' ? 'Reason for rejection' : 'What needs to be corrected?'} required><Textarea value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
-      )}
-    </Modal>
-  );
-}

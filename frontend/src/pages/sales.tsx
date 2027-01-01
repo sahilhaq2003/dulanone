@@ -16,7 +16,9 @@ import { get, post, Paged } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { usePersistentState } from '@/lib/usePersistentState';
 import { CommBadges, FollowUpBadge, recordOutreach } from '@/modules/leads/LeadParts';
-import { Badge, Button, Card, DropdownMenu, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SearchableSelect, Select, SelectOption, Skeleton, TabsBar, TabPanel, Textarea, DataTable, statusTone } from '@/components/ui';
+import { LostDialog } from '@/modules/sales/LeadSales';
+import { IssueList, issuesOf, StageClockBadge } from '@/modules/sales/parts';
+import { Badge, Button, Card, DropdownMenu, EmptyState, ErrorState, Field, Input, Kpi, Modal, PageHeader, SearchableSelect, Select, SelectOption, Skeleton, TabsBar, TabPanel, DataTable, statusTone } from '@/components/ui';
 import { ResourceForm, RefSelect } from '@/modules/resources/ResourceForm';
 import { RecordDeleteButtons } from '@/modules/resources/ResourcePages';
 import { FilesPanel } from '@/modules/shared/FilesPanel';
@@ -26,13 +28,15 @@ import { cn, money, fmtDate, fmtDateTime, localDay, today, titleCase } from '@/l
 
 /* ------------------------------------------------------------------ pipeline board */
 
-const LOST_REASONS = ['Budget too low', 'Chose a competitor', 'No response', 'Bad timing', 'Not a good fit', 'Requirements changed'];
 const initials = (name?: string) => (name ?? '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('') || '?';
 const compactMoney = (v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v)));
 const stageAccent = (s: any) => (s.isWon ? 'border-t-success' : s.isLost ? 'border-t-danger' : 'border-t-primary');
 
 /** `term` must already be trimmed and lower-case. Used by the toolbar search and each stage's own search. */
 const matchesLead = (l: any, term: string) => !term || [l.name, l.referenceNo, l.contactPerson, l.email, l.phone].some((v) => v && String(v).toLowerCase().includes(term));
+
+/** Stages a lead may move to. The server applies the same order and the requirements of each stage. */
+const movesFrom = (stage: any, stages: any[]) => stages.filter((s) => s.id !== stage?.id && (!stage?.next || stage.next.includes(s.key)));
 
 /** Which lead is being dragged and from which stage, so every column can react. */
 const DragState = createContext<{ leadId: number | null; fromStageId: number | null }>({ leadId: null, fromStageId: null });
@@ -76,7 +80,7 @@ function LeadCardBody({ lead, stage, stages, onMove, dragging }: { lead: any; st
                 'sep' as const,
                 ...COMMUNICATION_METHODS.map((m) => ({ label: `Record: ${COMMUNICATION_LABELS[m].sent}`, icon: <MessageSquareText className="h-4 w-4" />, onSelect: () => { void recordOutreach(`/sales/leads/${lead.id}`, m).then(() => qc.invalidateQueries({ queryKey: ['pipeline'] })).catch((e: Error) => toast.error(e.message)); } })),
                 'sep' as const,
-                ...stages.filter((s) => s.id !== lead.stageId).map((s) => ({ label: `Move to ${s.name}`, icon: <ArrowRight className={cn('h-4 w-4', s.isWon && 'text-success', s.isLost && 'text-danger')} />, danger: !!s.isLost, onSelect: () => onMove(lead, s.id) })),
+                ...movesFrom(stage, stages).map((s) => ({ label: `Move to ${s.name}`, icon: <ArrowRight className={cn('h-4 w-4', s.isWon && 'text-success', s.isLost && 'text-danger')} />, danger: !!s.isLost, onSelect: () => onMove(lead, s.id) })),
               ]}
             />
           </div>
@@ -87,6 +91,7 @@ function LeadCardBody({ lead, stage, stages, onMove, dragging }: { lead: any; st
         <span className="font-semibold tabular">{lead.budget ? money(lead.budget) : <span className="font-normal text-subtle">No value</span>}</span>
         {!stage?.isWon && !stage?.isLost && <span className="text-xs text-subtle" title="Chance of winning">{prob}%</span>}
       </div>
+      {(lead.contactState || ['approaching', 'exceeded'].includes(lead.clock?.state)) && <div className="mt-2 flex flex-wrap items-center gap-1">{lead.contactState && <Badge>{lead.contactState}</Badge>}<StageClockBadge clock={lead.clock} /></div>}
       <div className="mt-2 flex items-center justify-between gap-2 text-xs">
         <FollowUpBadge lead={lead} closed={closed} />
         <CommBadges comm={lead.comm} />
@@ -227,7 +232,7 @@ export function PipelinePage() {
   );
   const [lost, setLost] = useState<{ lead: any; stageId: number } | null>(null);
   const [won, setWon] = useState<any>(null);
-  const [reason, setReason] = useState('');
+  const [blocked, setBlocked] = useState<{ lead: any; stage: string; issues: string[] } | null>(null);
   const [importing, setImporting] = useState(false);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [view, setView] = useState<'board' | 'list'>(() => (localStorage.getItem('pipeline.view') as 'list') ?? 'board');
@@ -239,16 +244,16 @@ export function PipelinePage() {
   const toggleCollapse = (id: number) => setCollapsed((c) => { const n = new Set(c); if (n.has(id)) n.delete(id); else n.add(id); localStorage.setItem('pipeline.collapsed', JSON.stringify([...n])); return n; });
 
   /** Move instantly on screen, then save; roll back if the server refuses. */
-  async function move(leadId: number, stageId: number, lostReason?: string) {
+  async function move(leadId: number, stageId: number) {
     const prev = qc.getQueryData<PipelineData>(['pipeline']);
     const stage = prev?.data.stages.find((s) => s.id === stageId);
     if (prev) qc.setQueryData<PipelineData>(['pipeline'], { ...prev, data: { ...prev.data, leads: prev.data.leads.map((l) => (l.id === leadId ? { ...l, stageId } : l)) } });
     try {
-      await post(`/sales/leads/${leadId}/stage`, { stageId, lostReason });
+      await post(`/sales/leads/${leadId}/stage`, { stageId });
       toast.success(`Moved to ${stage?.name ?? 'stage'}`);
     } catch (e) {
       if (prev) qc.setQueryData(['pipeline'], prev);
-      toast.error((e as Error).message);
+      setBlocked({ lead: prev?.data.leads.find((l) => l.id === leadId), stage: stage?.name ?? 'the stage', issues: issuesOf(e) });
     } finally {
       qc.invalidateQueries({ queryKey: ['pipeline'] });
     }
@@ -256,8 +261,10 @@ export function PipelinePage() {
   function requestMove(lead: any, stageId: number) {
     const stage = q.data?.data.stages.find((s) => s.id === stageId);
     if (!stage || lead.stageId === stageId) return;
+    const from = q.data?.data.stages.find((s) => s.id === lead.stageId);
+    if (!movesFrom(from, [stage]).length) return setBlocked({ lead, stage: stage.name, issues: [from?.isWon || from?.isLost ? 'This lead is closed. A manager can correct it from the lead page.' : `A lead in ${from?.name} cannot move directly to ${stage.name}.`] });
     if (stage.isWon) return setWon(lead);
-    if (stage.isLost) { setReason(''); return setLost({ lead, stageId }); }
+    if (stage.isLost) return setLost({ lead, stageId });
     void move(lead.id, stageId);
   }
   const stageName = (id?: string | number) => q.data?.data.stages.find((s) => `stage-${s.id}` === String(id))?.name ?? 'a stage';
@@ -365,7 +372,7 @@ export function PipelinePage() {
           <DragState.Provider value={{ leadId: activeId, fromStageId: activeLead?.stageId ?? null }}>
             {/* Fixed board height: columns scroll on their own instead of stretching the page. */}
             <div className={cn('scrollbar-thin flex h-[calc(100vh-19rem)] min-h-[460px] gap-3 overflow-x-auto pb-2', activeId !== null && 'cursor-grabbing select-none')}>
-              {stages.map((s) => <StageColumn key={s.id} stage={s} stages={stages} onMove={requestMove} collapsed={collapsed.has(s.id)} onToggle={() => toggleCollapse(s.id)} leads={filtered.filter((l) => l.stageId === s.id)} />)}
+              {stages.filter((s) => s.main !== false || leads.some((l) => l.stageId === s.id)).map((s) => <StageColumn key={s.id} stage={s} stages={stages} onMove={requestMove} collapsed={collapsed.has(s.id)} onToggle={() => toggleCollapse(s.id)} leads={filtered.filter((l) => l.stageId === s.id)} />)}
             </div>
           </DragState.Provider>
           {/* Rendered on <body> so no transformed ancestor can offset the preview from the pointer.
@@ -386,7 +393,7 @@ export function PipelinePage() {
             { key: 'stage', header: 'Stage', cell: (l: any) => (
               <span onClick={(e) => e.stopPropagation()}>
                 <Select value={l.stageId} onChange={(e) => requestMove(l, Number(e.target.value))} className="h-8 w-auto py-0 text-xs" aria-label={`Stage for ${l.name}`}>
-                  {stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  {stages.filter((s) => s.id === l.stageId || movesFrom(stageOf(l), [s]).length).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </Select>
               </span>
             ) },
@@ -407,12 +414,9 @@ export function PipelinePage() {
         />
       )}
 
-      <Modal open={!!lost} onOpenChange={(o) => !o && setLost(null)} title="Why was this deal lost?" description={lost ? `${lost.lead.name} will move to Lost. Recording the reason helps the team improve.` : undefined}
-        footer={<><Button variant="outline" onClick={() => setLost(null)}>Cancel</Button><Button variant="danger" disabled={reason.trim().length < 3} onClick={async () => { const l = lost!; setLost(null); await move(l.lead.id, l.stageId, reason.trim()); setReason(''); }}>Mark as lost</Button></>}>
-        <div className="space-y-3">
-          <div className="flex flex-wrap gap-2">{LOST_REASONS.map((r) => <button key={r} onClick={() => setReason(r)} className={cn('rounded-full border px-3 py-1 text-xs font-medium transition-colors', reason === r ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:bg-muted')}>{r}</button>)}</div>
-          <Textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Pick a reason above or describe what happened…" aria-label="Lost reason" />
-        </div>
+      <LostDialog open={!!lost} onOpenChange={(o) => !o && setLost(null)} lead={lost?.lead ?? null} onDone={() => { setLost(null); qc.invalidateQueries({ queryKey: ['pipeline'] }); }} />
+      <Modal open={!!blocked} onOpenChange={(o) => !o && setBlocked(null)} title={`${blocked?.lead?.name ?? 'Lead'} stays where it is`} footer={<><Button variant="outline" onClick={() => setBlocked(null)}>Close</Button>{blocked?.lead && <Button onClick={() => { const id = blocked.lead.id; setBlocked(null); nav(`/sales/leads/${id}`); }}>Open lead</Button>}</>}>
+        <IssueList issues={blocked?.issues ?? []} title={`Needed for ${blocked?.stage ?? ''}`} />
       </Modal>
       <Modal open={!!won} onOpenChange={(o) => !o && setWon(null)} title="Great — a won deal!" description={won ? `To mark ${won.name} as won, convert it from the lead page. This creates the client, project and billing in one step.` : undefined}
         footer={<><Button variant="outline" onClick={() => setWon(null)}>Not now</Button><Button onClick={() => { const id = won.id; setWon(null); nav(`/sales/leads/${id}`); }}><Trophy className="h-4 w-4" aria-hidden />Open lead to convert</Button></>}>
@@ -474,7 +478,7 @@ export function ConvertDialog({ open, onOpenChange, lead, onDone }: { open: bool
   return (
     <Modal open={open} onOpenChange={onOpenChange} wide title="Convert won deal" description="Creates the client, package subscription, project (from template) and billing schedule in one step." footer={<Button loading={busy} onClick={async () => {
       setBusy(true);
-      try { const r = await post<{ data: { projectId: number } }>(`/sales/leads/${lead.id}/convert`, { ...f, templateId: f.templateId ?? undefined, managerId: f.managerId ?? undefined, packageId: f.packageId ?? undefined, instalments: plan ? rows : [] }); toast.success('Client, project and billing created'); onDone(r.data); }
+      try { const r = await post<{ data: { projectId: number; awaitingPayment: boolean } }>(`/sales/leads/${lead.id}/convert`, { ...f, templateId: f.templateId ?? undefined, managerId: f.managerId ?? undefined, packageId: f.packageId ?? undefined, instalments: plan ? rows : [] }); toast.success(r.data.awaitingPayment ? 'Client, project and billing created. The win counts when Finance verifies the payment.' : 'Client, project and billing created'); onDone(r.data); }
       catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
     }}>Convert</Button>}>
       <div className="grid gap-3 sm:grid-cols-2">

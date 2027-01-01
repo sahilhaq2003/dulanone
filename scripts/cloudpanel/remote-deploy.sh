@@ -48,6 +48,16 @@ if [ "$ROLE" = api ]; then
   export DOTENV_CONFIG_PATH="$BASE/.env"
   DATABASE_URL="$(grep -E '^DATABASE_URL=' "$BASE/.env" | head -1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//')"
   export DATABASE_URL
+  # Pending migrations: back up first. If the backup fails, the deploy stops here and the running version stays as it is.
+  if ! (cd "$RELEASE/backend" && node node_modules/prisma/build/index.js migrate status >/dev/null 2>&1); then
+    mkdir -p "$BASE/backups"; chmod 700 "$BASE/backups"
+    BACKUP="$BASE/backups/before-$REV-$(date '+%Y%m%d-%H%M%S').sql.gz"
+    log "Database: backup to $BACKUP"
+    db() { node -e 'const u = new URL(process.env.DATABASE_URL); process.stdout.write(decodeURIComponent({ host: u.hostname, port: u.port || "3306", user: u.username, pass: u.password, name: u.pathname.slice(1) }[process.argv[1]]))' "$1"; }
+    (umask 077; MYSQL_PWD="$(db pass)" mysqldump --single-transaction --no-tablespaces -h "$(db host)" -P "$(db port)" -u "$(db user)" "$(db name)" | gzip > "$BACKUP")
+    [ "$(gzip -dc "$BACKUP" | tail -n 1 | grep -c 'Dump completed')" = 1 ] || { echo "Database backup is incomplete; nothing was changed." >&2; exit 5; }
+    log "Backup complete ($(du -h "$BACKUP" | cut -f1))"
+  fi
   log "Database: apply migrations"
   (cd "$RELEASE/backend" && node node_modules/prisma/build/index.js migrate deploy)
   log "Seeding reference data (idempotent)"

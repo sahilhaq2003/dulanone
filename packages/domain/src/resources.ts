@@ -128,7 +128,7 @@ export const RESOURCES: ResourceDef[] = [
       f('name', 'Business name', 'text', { required: true, list: true }), f('contactPerson', 'Contact person', 'text', { list: true }),
       f('phone', 'Phone', 'phone', { list: true }), f('email', 'Email', 'email'),
       ref('industryId', 'Industry', 'industries', { filter: true }), ref('stageId', 'Stage', 'pipeline-stages', { required: true, list: true, filter: true }),
-      f('source', 'Source', 'select', { options: ['Facebook', 'Instagram', 'Website', 'Referral', 'Cold call', 'WhatsApp', 'Event', 'Import', 'Other'], filter: true, list: true }),
+      f('source', 'Source', 'select', { options: ['Facebook', 'Instagram', 'Website', 'Referral', 'Cold call', 'WhatsApp', 'Event', 'Import', 'Lead research', 'Other'], filter: true, list: true }),
       f('budget', 'Budget (LKR)', 'money', { list: true }), f('winProbability', 'Win probability %', 'percent'),
       ref('packageId', 'Interested package', 'packages'), f('requirements', 'Requirements', 'textarea'),
       f('nextFollowUpAt', 'Next follow-up', 'datetime', { list: true }), ref('ownerId', 'Sales owner', 'users', { list: true, filter: true }),

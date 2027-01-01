@@ -5,13 +5,14 @@
  * default password: the first administrator receives a one-time setup link.
  */
 import {
-  DEFAULT_ROLES, expandGrants, DEFAULT_PIPELINE, DEFAULT_CONTENT_TYPES, DEFAULT_SERVICE_CATEGORIES, DEFAULT_DEPARTMENTS, DEFAULT_WORKFLOWS, DEFAULT_TEMPLATES,
+  DEFAULT_ROLES, expandGrants, DEFAULT_PIPELINE, DEFAULT_CONTENT_TYPES, DEFAULT_SERVICE_CATEGORIES, DEFAULT_DEPARTMENTS, DEFAULT_WORKFLOWS, DEFAULT_TEMPLATES, stringList,
 } from '@dulan/domain';
 import { env } from '../config/env.js';
 import { prisma, logger } from '../lib/core.js';
 import { hashPassword, createPasswordToken } from '../modules/auth/router.js';
+import { researchKeys } from '../modules/sales/service.js';
 import { seedSales } from './salesSeed.js';
-import { ensureDefaults as seedTargetCatalog } from '../modules/targets/service.js';
+import { ensureDefaults as seedTargetCatalog, ensureSalesKpis } from '../modules/targets/service.js';
 
 const DEFAULT_SETTINGS: Record<string, string> = {
   'system.timezone': 'Asia/Colombo',
@@ -62,6 +63,31 @@ async function syncPipelineV2(): Promise<void> {
   await prisma.setting.create({ data: { key, value: new Date().toISOString() } });
 }
 
+/** One-time: New, Contacted, Follow-up 01/02, Won and Lost lead the pipeline. Names an administrator changed are kept. */
+async function syncPipelineV3(): Promise<void> {
+  const key = 'seed.pipeline.v3';
+  if (await prisma.setting.findUnique({ where: { key } })) return;
+  const old: Record<string, string> = { new: 'New Lead', won: 'Converted', lost: 'Lost Lead' };
+  for (const s of DEFAULT_PIPELINE.filter((x) => !x.retired)) {
+    await prisma.pipelineStage.updateMany({ where: { key: s.key }, data: { position: s.position } });
+    if (old[s.key]) await prisma.pipelineStage.updateMany({ where: { key: s.key, name: old[s.key] }, data: { name: s.name } });
+  }
+  await prisma.setting.create({ data: { key, value: new Date().toISOString() } });
+}
+/** One-time: search keys for existing research, so old records take part in the duplicate check. */
+async function indexResearch(): Promise<void> {
+  const key = 'seed.research.keys.v1';
+  if (await prisma.setting.findUnique({ where: { key } })) return;
+  for (let last = 0; ;) {
+    const rows = await prisma.leadResearch.findMany({ where: { id: { gt: last } }, orderBy: { id: 'asc' }, take: 500 });
+    if (!rows.length) break;
+    // updatedAt is kept: indexing is not an edit.
+    for (const r of rows) await prisma.leadResearch.update({ where: { id: r.id }, data: { ...researchKeys({ name: r.companyName, phone: r.phone, whatsapp: r.whatsapp, email: r.email, website: r.website, sourceUrls: stringList(r.sourceUrls) }), updatedAt: r.updatedAt } });
+    last = rows[rows.length - 1]!.id;
+  }
+  await prisma.setting.create({ data: { key, value: new Date().toISOString() } });
+}
+
 export async function seed(): Promise<void> {
   for (const [i, r] of DEFAULT_ROLES.entries()) {
     const role = await prisma.role.upsert({ where: { key: r.key }, create: { id: i + 1, key: r.key, name: r.name, isSystem: true }, update: {} });
@@ -75,6 +101,8 @@ export async function seed(): Promise<void> {
     await prisma.pipelineStage.create({ data: { ...(idFree ? { id: i + 1 } : {}), key: s.key, name: s.name, position: s.position, probability: s.probability, isWon: !!s.isWon, isLost: !!s.isLost } });
   }
   await syncPipelineV2();
+  await syncPipelineV3();
+  await indexResearch();
   for (const [i, c] of DEFAULT_CONTENT_TYPES.entries()) await prisma.contentType.upsert({ where: { key: c.key }, create: { id: i + 1, key: c.key, name: c.name, defaultHours: String(c.hours) }, update: {} });
   for (const [i, n] of DEFAULT_SERVICE_CATEGORIES.entries()) await prisma.serviceCategory.upsert({ where: { name: n }, create: { id: i + 1, name: n, position: i + 1 }, update: {} });
   for (const [wi, w] of DEFAULT_WORKFLOWS.entries()) {
@@ -116,6 +144,7 @@ export async function seed(): Promise<void> {
   }
   await seedSales();
   await seedTargetCatalog();
+  await ensureSalesKpis();
   logger.info('Seed complete');
 }
 

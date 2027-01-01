@@ -2,7 +2,13 @@
 
 ## Leads
 - **Leads → New lead**, or **Sales Pipeline → Import CSV** (columns: name, contact, phone, email, source, notes). The preview flags duplicates of existing leads and duplicates inside the file; only new rows are imported.
-- **Sales Pipeline:** drag leads between stages. Moving to *Lost* asks for a reason (used in the *Lost deal reasons* report).
+- **Lead Research:** add the business with its source URL and press **Save lead**. No approval is needed. Managers select leads and press **Assign**; the leads appear under **New** in the salesperson's pipeline.
+- **Sales Pipeline:** drag leads between stages or use the lead page. *Sales progress* shows what is still missing for the next stage.
+- **First contact:** record every call. For an answered call add the duration and the call screenshot, complete the **Calling form**, then press **Move to Contacted**. The lead counts once toward the target.
+- **Follow-up 01 and 02:** each needs its own recorded call with screenshot, next action and next date; an answered call also needs duration, customer response and meeting status.
+- **Lost** needs a reason and an explanation in your own words.
+- **My Performance** shows targets and open work. No daily report is needed.
+- **Managers:** *Sales Performance* (select a figure to see its records), *Sales Plans*, *Sales Targets & Rules*.
 - Open a lead to log calls, meetings, emails and notes, set the next follow-up, and attach files.
 
 ## Quotations and proposals

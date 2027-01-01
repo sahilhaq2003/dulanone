@@ -15,6 +15,7 @@ import { prisma, route, notFound, forbidden, badRequest, pageQuery, paged, intPa
 import { audit, diff, nextNumber, enqueueJob, activity } from '../../lib/services.js';
 import { canAssignLeads, notifyNewFollowUp, notifyOwnerChange } from '../leads/service.js';
 import { findDuplicates } from '../campaigns/service.js';
+import { recordAssignment, startLead, syncFollowUp } from '../sales/service.js';
 import { AuthUser, can, scope, currentUser, invalidatePrincipal } from '../../middleware/auth.js';
 
 const delegate = (def: ResourceDef) => (prisma as unknown as Record<string, any>)[def.model];
@@ -134,10 +135,14 @@ const AFTER_CREATE: Record<string, (tx: any, row: Record<string, any>, u: AuthUs
 };
 
 // ------------------------------------------------------------------ leads edited through the generic form
-const ASSIGN_DENIED = 'Only a lead approver or a sales or campaign manager can assign a lead to someone else.';
+const ASSIGN_DENIED = 'You do not have permission to assign a lead to someone else.';
 async function checkNewLead(u: AuthUser, data: Record<string, any>, allowDuplicate: boolean) {
   if (data.ownerId && data.ownerId !== u.id && !canAssignLeads(u)) throw forbidden(ASSIGN_DENIED);
   if (data.ownerId) data.assignedAt = new Date();
+  // A lead always starts in New; later stages need their own evidence.
+  const first = await prisma.pipelineStage.findUnique({ where: { key: 'new' }, select: { id: true } });
+  if (first && data.stageId !== first.id) throw badRequest('A new lead starts in the New stage.');
+  delete data.lostReason;
   if (allowDuplicate) return;
   const dup = await findDuplicates({ name: data.name, phone: data.phone, email: data.email });
   if (dup.leads.length) {
@@ -146,8 +151,11 @@ async function checkNewLead(u: AuthUser, data: Record<string, any>, allowDuplica
   }
 }
 function prepareLeadUpdate(u: AuthUser, before: Record<string, any>, data: Record<string, any>) {
+  // The stage has rules, evidence and a history of its own.
+  if (data.stageId !== undefined && data.stageId !== before.stageId) throw unprocessable('Change the stage from the Sales Pipeline or the lead page, where the required call details are checked.');
+  if (data.lostReason !== undefined && (data.lostReason ?? null) !== (before.lostReason ?? null)) throw unprocessable('The Lost reason is recorded when the lead is moved to Lost.');
   if (data.ownerId !== undefined && data.ownerId !== before.ownerId) {
-    if (!canAssignLeads(u)) throw forbidden(ASSIGN_DENIED);
+    if (!canAssignLeads(u, before.ownerId)) throw forbidden(ASSIGN_DENIED);
     data.assignedAt = data.ownerId ? new Date() : null;
   }
   // Clearing the date in the form cancels the follow-up; it does not disappear without a trace.
@@ -217,6 +225,7 @@ resourcesRouter.post('/r/:resource', route(async (req, res) => {
     const row = await (tx as unknown as Record<string, any>)[def.model].create({ data });
     await audit(tx, u.id, `${def.key}.created`, def.key, row.id ?? row.employeeId, diff(null, data), req.ip);
     await AFTER_CREATE[def.key]?.(tx, row, u);
+    if (def.key === 'leads') await startLead(tx, row, u.id, 'manual');
     return row;
   });
   if (def.key === 'leads') await leadChanged(null, created, u);
@@ -255,6 +264,10 @@ resourcesRouter.patch('/r/:resource/:id', route(async (req, res) => {
     // Sensitive resources are audited without values.
     const details = def.model === 'employeePrivate' ? { fields: Object.keys(data) } : diff(before, data);
     await audit(tx, u.id, `${def.key}.updated`, def.key, id, details, req.ip);
+    if (def.key === 'leads') {
+      await recordAssignment(tx, { leadId: id, from: before.ownerId, to: row.ownerId, by: u.id });
+      await syncFollowUp(tx, id, u.id);
+    }
     return row;
   });
   if (def.key === 'leads') await leadChanged(previous, updated, u);

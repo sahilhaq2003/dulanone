@@ -7,11 +7,13 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
-import { REFERENCE_PREFIXES, contactKeys, calculateInvoice, toMinor, allocate, weightedPipeline, conversionRate, stageId } from '@dulan/domain';
-import { prisma, route, intParam, notFound, badRequest, conflict, forbidden, dec, toDec, dateOnly } from '../../lib/core.js';
+import { REFERENCE_PREFIXES, contactKeys, isMainStage, LOST_CATEGORIES, newLeadState, nextStages, stageClock, calculateInvoice, toMinor, allocate, weightedPipeline, conversionRate, stageId } from '@dulan/domain';
+import { prisma, route, intParam, notFound, badRequest, conflict, forbidden, unprocessable, dec, toDec, dateOnly } from '../../lib/core.js';
 import { audit, activity, nextNumber, notify } from '../../lib/services.js';
 import { sha256, randomToken } from '../../lib/security.js';
 import { campaignAccessWhere } from '../campaigns/service.js';
+import { awardWin, lockLead, moveStage, recordStageChange, salesSettings, startLead, syncFollowUp } from '../sales/service.js';
+import { stageCalendar } from '../sales/performance.js';
 import { communicationSummaries, notifyNewFollowUp } from '../leads/service.js';
 import { currentUser, can, assertCan, staffOnly } from '../../middleware/auth.js';
 import { resourceDef, scopeWhere } from '../resources/router.js';
@@ -31,8 +33,11 @@ crmRouter.get('/sales/pipeline', route(async (req, res) => {
   assertCan(u, 'sales.pipeline.view');
   const [stages, leads] = await Promise.all([
     prisma.pipelineStage.findMany({ orderBy: { position: 'asc' } }),
-    prisma.lead.findMany({ where: { AND: [scopeWhere(leadDef, u), { archived: false }] }, select: { id: true, name: true, referenceNo: true, stageId: true, budget: true, winProbability: true, nextFollowUpAt: true, followUpStatus: true, priority: true, campaignId: true, introSentAt: true, assignedAt: true, createdAt: true, owner: { select: { id: true, name: true } }, source: true, contactPerson: true, phone: true, email: true, updatedAt: true }, orderBy: { updatedAt: 'desc' }, take: 2000 }),
+    prisma.lead.findMany({ where: { AND: [scopeWhere(leadDef, u), { archived: false }] }, select: { id: true, name: true, referenceNo: true, stageId: true, budget: true, winProbability: true, nextFollowUpAt: true, followUpStatus: true, priority: true, campaignId: true, introSentAt: true, assignedAt: true, createdAt: true, stageEnteredAt: true, lastCallOutcome: true, legacy: true, owner: { select: { id: true, name: true } }, source: true, contactPerson: true, phone: true, email: true, updatedAt: true }, orderBy: { updatedAt: 'desc' }, take: 2000 }),
   ]);
+  const settings = await salesSettings();
+  const calendar = settings.dayMode === 'working' ? await stageCalendar() : undefined;
+  const keyOf = new Map(stages.map((s) => [s.id, s.key]));
   const [comm, campaigns] = await Promise.all([
     communicationSummaries('leadId', leads.map((l) => l.id)),
     // Names of locked campaigns stay hidden from people without access.
@@ -46,27 +51,25 @@ crmRouter.get('/sales/pipeline', route(async (req, res) => {
   const rows = leads.map(({ introSentAt, ...l }) => {
     const c = comm.get(l.id)!;
     // Introductions logged before outreach records existed.
-    return { ...l, campaign: l.campaignId ? campaignById.get(l.campaignId) ?? { id: l.campaignId, name: 'Restricted campaign', color: null } : null, comm: { ...c, whatsapp: c.whatsapp ?? introSentAt?.toISOString() ?? null } };
+    const key = keyOf.get(l.stageId) ?? '';
+    return { ...l, clock: stageClock({ stageKey: key, enteredAt: l.stageEnteredAt, assigned: !!l.owner, limits: settings.limits, mode: settings.dayMode, calendar }), contactState: key === 'new' ? newLeadState(l.lastCallOutcome) : null, campaign: l.campaignId ? campaignById.get(l.campaignId) ?? { id: l.campaignId, name: 'Restricted campaign', color: null } : null, comm: { ...c, whatsapp: c.whatsapp ?? introSentAt?.toISOString() ?? null } };
   });
-  res.json({ data: { stages, leads: rows }, metrics: { weightedValue: toDec(value), openLeads: open.length, won, lost, conversionPct: conversionRate(won, won + lost) } });
+  res.json({ data: { stages: stages.map((s) => ({ ...s, main: isMainStage(s.key), next: nextStages(s.key) })), leads: rows, lostCategories: LOST_CATEGORIES, canCorrect: can(u, 'sales.corrections.manage') }, metrics: { weightedValue: toDec(value), openLeads: open.length, won, lost, conversionPct: conversionRate(won, won + lost) } });
 }));
 
+/** Every stage change goes through moveStage: allowed order, call evidence, calling form and Lost reason are checked there. */
 crmRouter.post('/sales/leads/:id/stage', route(async (req, res) => {
   const u = currentUser(req);
-  const b = z.object({ stageId: z.number().int().positive(), lostReason: z.string().max(2000).optional(), note: z.string().max(2000).optional() }).parse(req.body);
-  const lead = await prisma.lead.findFirst({ where: { AND: [{ id: intParam(req.params.id) }, scopeWhere(leadDef, u, 'leads.edit')] } });
+  const b = z.object({
+    stageId: z.number().int().positive().optional(), stageKey: z.string().max(40).optional(), note: z.string().max(2000).optional(), correction: z.boolean().optional(),
+    lostCategory: z.string().max(60).optional(), lostReason: z.string().max(4000).optional(), budgetMainConcern: z.string().max(40).optional(), finalOutcome: z.string().max(500).optional(), customerResponse: z.string().max(2000).optional(),
+  }).refine((v) => v.stageId || v.stageKey, 'Choose the stage.').parse(req.body);
+  const lead = await prisma.lead.findFirst({ where: { AND: [{ id: intParam(req.params.id) }, scopeWhere(leadDef, u, 'leads.edit')] }, select: { id: true } });
   if (!lead) throw notFound();
-  const stage = await prisma.pipelineStage.findUnique({ where: { id: b.stageId } });
+  const stage = await prisma.pipelineStage.findFirst({ where: b.stageId ? { id: b.stageId } : { key: b.stageKey } });
   if (!stage) throw badRequest('Unknown stage.');
-  if (stage.isLost && !b.lostReason?.trim()) throw badRequest('Record why the deal was lost.');
-  if (stage.isWon) throw badRequest('Use “Convert won deal” so the client, project and billing are created together.');
-  const updated = await prisma.$transaction(async (tx) => {
-    const r = await tx.lead.update({ where: { id: lead.id }, data: { stageId: stage.id, lostReason: stage.isLost ? b.lostReason : lead.lostReason, lostAt: stage.isLost ? dateOnly(new Date().toISOString().slice(0, 10)) : null } });
-    await activity(tx, 'lead', lead.id, u.id, `Stage → ${stage.name}${b.note ? `: ${b.note}` : ''}`, 'stage');
-    await audit(tx, u.id, 'leads.stage', 'leads', lead.id, { from: lead.stageId, to: stage.id }, req.ip);
-    return r;
-  });
-  res.json({ data: updated });
+  const r = await moveStage(u, lead.id, { ...b, toKey: stage.key, details: b.customerResponse ? { customerResponse: b.customerResponse } : undefined }, req.ip);
+  res.json({ data: { ...(await prisma.lead.findUniqueOrThrow({ where: { id: lead.id } })), ...r } });
 }));
 
 crmRouter.post('/sales/leads/:id/activities', route(async (req, res) => {
@@ -77,6 +80,7 @@ crmRouter.post('/sales/leads/:id/activities', route(async (req, res) => {
   await prisma.$transaction(async (tx) => {
     await activity(tx, 'lead', lead.id, u.id, b.body, b.kind);
     if (b.nextFollowUpAt !== undefined) await tx.lead.update({ where: { id: lead.id }, data: { nextFollowUpAt: b.nextFollowUpAt ? new Date(b.nextFollowUpAt) : null } });
+    if (b.nextFollowUpAt !== undefined) await syncFollowUp(tx, lead.id, u.id);
   });
   if (b.nextFollowUpAt) await notifyNewFollowUp(lead, new Date(b.nextFollowUpAt), u.id);
   res.status(201).json({ ok: true });
@@ -113,8 +117,15 @@ crmRouter.post('/sales/leads/:id/convert', route(async (req, res) => {
   const lead = await prisma.lead.findFirst({ where: { AND: [{ id: intParam(req.params.id) }, scopeWhere(leadDef, u, 'leads.edit')] }, include: { convertedClient: true } });
   if (!lead) throw notFound();
   if (lead.convertedClient) throw conflict(`This lead was already converted to client ${lead.convertedClient.referenceNo}.`);
+  const { wonCriterion } = await salesSettings();
+  const waitForPayment = wonCriterion === 'payment_verified';
   const out = await prisma.$transaction(async (tx) => {
-    const wonStage = await tx.pipelineStage.findFirst({ where: { isWon: true } });
+    // Lock first: a double click or a second manager finds the finished conversion instead of repeating it.
+    const fresh = await lockLead(tx, lead.id);
+    if (fresh.stage.isWon || (await tx.salesDeal.count({ where: { leadId: lead.id, status: { in: ['Won', 'Payment pending'] } } }))) throw conflict('This lead was already converted.');
+    if (fresh.stage.key === 'new') throw unprocessable('Record the first successful contact before converting this lead.');
+    if (fresh.stage.isLost) throw conflict('This lead is lost. Reopen it before converting.');
+    const wonStage = await tx.pipelineStage.findFirst({ where: { key: waitForPayment ? 'payment_pending' : 'won' } });
     let clientId = b.existingClientId ?? null;
     if (!clientId) {
       const client = await tx.client.create({
@@ -134,15 +145,19 @@ crmRouter.post('/sales/leads/:id/convert', route(async (req, res) => {
       const s = await tx.billingSchedule.create({ data: { title: `${lead.name} — payment plan`, clientId, projectId: project.id, basis: b.dealValue ?? b.price, items: { create: b.instalments.map((i, k) => ({ label: i.label, dueDate: dateOnly(i.dueDate), amount: toDec(amounts[k]), position: k + 1 })) } } });
       scheduleId = s.id;
     }
-    await tx.salesDeal.create({ data: { title: `${lead.name} — won`, leadId: lead.id, clientId, ownerUserId: lead.ownerId ?? u.id, projectId: project.id, value: b.dealValue ?? b.price, probability: 100, status: 'Won', closedAt: new Date() } });
-    await tx.lead.update({ where: { id: lead.id }, data: { stageId: wonStage?.id ?? stageId('won'), clientId, winProbability: 100 } });
-    if (lead.winProbability !== 100) await tx.leadProbabilityChange.create({ data: { leadId: lead.id, fromPct: lead.winProbability, toPct: 100, reason: 'Converted: paid agreement recorded (client, package, project and billing created).', userId: u.id } });
-    await activity(tx, 'lead', lead.id, u.id, `Won and converted: client #${clientId}, project ${project.referenceNo}`, 'conversion');
+    // With "payment verified" as the winning rule the deal waits for finance; otherwise management's conversion is the win.
+    const pct = waitForPayment ? 95 : 100, toId = wonStage?.id ?? stageId(waitForPayment ? 'payment_pending' : 'won');
+    const deal = await tx.salesDeal.create({ data: { title: `${lead.name} — ${waitForPayment ? 'confirmed, payment pending' : 'won'}`, leadId: lead.id, clientId, ownerUserId: fresh.ownerId ?? u.id, projectId: project.id, value: b.dealValue ?? b.price, probability: pct, status: waitForPayment ? 'Payment pending' : 'Won', closedAt: waitForPayment ? null : new Date() } });
+    await tx.lead.update({ where: { id: lead.id }, data: { stageId: toId, clientId, winProbability: pct, ...(waitForPayment ? {} : { nextFollowUpAt: null }) } });
+    await recordStageChange(tx, { leadId: lead.id, from: fresh.stageId, to: toId, userId: u.id, source: 'conversion' });
+    if (!waitForPayment) await awardWin(tx, lead.id, { dealId: deal.id, clientId, value: deal.value, criterion: 'deal_confirmed', actorId: u.id });
+    if (lead.winProbability !== pct) await tx.leadProbabilityChange.create({ data: { leadId: lead.id, fromPct: lead.winProbability, toPct: pct, reason: waitForPayment ? 'Deal confirmed; waiting for finance to verify the payment.' : 'Converted: agreement recorded (client, package, project and billing created).', userId: u.id } });
+    await activity(tx, 'lead', lead.id, u.id, `${waitForPayment ? 'Deal confirmed, payment pending' : 'Won and converted'}: client #${clientId}, project ${project.referenceNo}`, 'conversion');
     await audit(tx, u.id, 'sales.converted', 'leads', lead.id, { clientId, projectId: project.id, subscriptionId: subscription?.id, scheduleId }, req.ip);
-    await notify({ userIds: await financeUsers(tx), type: 'sales.won', title: `Deal won: ${lead.name}`, body: `Project ${project.referenceNo} created${scheduleId ? ' with a billing schedule' : ''}.`, entityType: 'project', entityId: project.id, link: `/projects/${project.id}` }, tx);
-    return { clientId, projectId: project.id, subscriptionId: subscription?.id ?? null, billingScheduleId: scheduleId };
+    await notify({ userIds: await financeUsers(tx), type: 'sales.won', title: `${waitForPayment ? 'Deal confirmed, payment pending' : 'Deal won'}: ${lead.name}`, body: `Project ${project.referenceNo} created${scheduleId ? ' with a billing schedule' : ''}.`, entityType: 'project', entityId: project.id, link: `/projects/${project.id}` }, tx);
+    return { clientId, projectId: project.id, subscriptionId: subscription?.id ?? null, billingScheduleId: scheduleId, awaitingPayment: waitForPayment };
   }, { timeout: 60000 });
-  await notifyConverted(lead.id, u.id);
+  if (!waitForPayment) await notifyConverted(lead.id, u.id);
   res.status(201).json({ data: out });
 }));
 async function financeUsers(tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0]) {
@@ -347,7 +362,8 @@ crmRouter.post('/sales/leads/import/confirm', route(async (req, res) => {
   const created = await prisma.$transaction(async (tx) => {
     const ids: number[] = [];
     for (const r of rows) {
-      const lead = await tx.lead.create({ data: { referenceNo: await nextNumber(tx, 'lead', REFERENCE_PREFIXES.lead), name: r.name, contactPerson: r.contactPerson, phone: r.phone, email: r.email, source: r.source, notes: r.notes, stageId: stageId('new'), ownerId: u.id } });
+      const lead = await tx.lead.create({ data: { referenceNo: await nextNumber(tx, 'lead', REFERENCE_PREFIXES.lead), name: r.name, contactPerson: r.contactPerson, phone: r.phone, email: r.email, source: r.source, notes: r.notes, stageId: stageId('new'), ownerId: u.id, assignedAt: new Date() } });
+      await startLead(tx, lead, u.id, 'import');
       ids.push(lead.id);
     }
     await tx.leadImportBatch.update({ where: { id: batch.id }, data: { result: { created: ids } as never } });

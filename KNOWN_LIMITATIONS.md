@@ -10,6 +10,10 @@ This release is **not production-ready**. It is ready to be installed on staging
 4. **No performance or load testing.** No performance figures are claimed.
 5. **The company website could not be reached** from the build environment. The service catalogue therefore contains only services, packages and industries found in the legacy data; nothing was invented. Review and complete it in Catalogue after migration.
 
+## Sales performance upgrade (January 2027)
+
+See section 13 of `docs/reports/SALES_PERFORMANCE_UPGRADE.md`: open management decisions, Lost email recipients, and the migration not yet run on a copy of production.
+
 ## Functional gaps
 
 | Area | Limitation |

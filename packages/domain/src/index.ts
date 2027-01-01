@@ -16,3 +16,4 @@ export * from './training.js';
 export * from './serviceCycles.js';
 export * from './targets.js';
 export * from './leads.js';
+export * from './salesOps.js';

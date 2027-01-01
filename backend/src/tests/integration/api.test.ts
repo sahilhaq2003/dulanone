@@ -166,15 +166,12 @@ run('Dulan One API (integration)', () => {
     const updated = await request(app).put(`/api/research/${researchId}`).set(as('admin')).send({
       companyName: 'Phone-only prospect',
       industry: 'Retail',
-      contactPerson: 'Store Manager',
+      businessType: 'Shop', city: 'Kandy',
       phone: '0771234567',
-      description: 'A retail business requiring a stronger digital presence.',
-      problems: 'The business has no active social media marketing presence.',
-      findings: 'The public business listing confirms the phone contact and location.',
+      researchNotes: 'No active social media presence.',
       services: ['Social Media Marketing'],
+      sourcePlatform: 'Google Maps', sourceUrls: ['https://maps.example.test/phone-only'],
       priority: 'Medium',
-      recommendedMethod: 'outbound',
-      methodReason: 'Only a telephone contact is currently available.',
     });
     expect(updated.status).toBe(200);
     const submitted = await request(app).post(`/api/research/${researchId}/submit`).set(as('admin')).send({});

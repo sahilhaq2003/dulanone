@@ -12,16 +12,20 @@ export const PERMISSIONS = {
   'clients.view': 'View clients', 'clients.create': 'Create clients', 'clients.edit': 'Edit clients', 'clients.delete': 'Archive clients',
   'leads.view': 'View leads', 'leads.create': 'Create leads', 'leads.edit': 'Edit leads', 'leads.delete': 'Archive leads', 'leads.import': 'Import leads',
   'sales.pipeline.view': 'View sales pipeline', 'sales.deals.manage': 'Manage deals & convert won deals', 'sales.calls.log': 'Log sales calls & shifts',
-  'sales.calls.review': 'Review sales calls', 'sales.commissions.view': 'View commissions', 'sales.targets.manage': 'Manage sales targets',
+  'sales.calls.review': 'Review sales calls', 'sales.commissions.view': 'View commissions', 'sales.targets.manage': 'Manage employee sales & research targets, plans and working days',
+  'sales.leads.view_all': 'View all sales leads', 'sales.leads.view_employee': 'View leads of individual employees (scope: team / all)',
+  'sales.performance.view': 'View sales & research performance reports of other employees', 'sales.corrections.manage': 'Authorised corrections: void contacts and wins, reopen or move leads back',
+  'sales.settings.manage': 'Sales rules: stage durations, winning criteria, Lost email recipients',
   'targets.view': 'View own sales & marketing targets and record authorised achievements', 'targets.manage': 'Create, assign and monitor sales & marketing targets (scope: team / department / all)',
   'targets.approve': 'Verify manually recorded target achievements', 'targets.configure': 'Configure target categories, KPIs, teams and working days',
   'quotations.manage': 'Manage quotations', 'proposals.manage': 'Manage proposals',
   'campaigns.view': 'View sales campaigns', 'campaigns.manage': 'Create & configure campaigns, templates and reassign leads',
   'trials.manage': 'Run 14-day trials (enrol, onboard, milestones, conversion requests)', 'trials.verify_payment': 'Verify trial ad-budget and conversion payments',
   'trials.close': 'Approve trial closures and reopen late replies',
-  'research.prospects': 'Lead research workspace (own research, submit for approval)', 'research.review': 'View all lead research and researchers’ results',
+  'research.prospects': 'Lead research workspace (own research)', 'research.view': 'View research leads of all researchers', 'research.create': 'Create research leads', 'research.edit': 'Edit research leads of any researcher', 'research.duplicates.resolve': 'Save a research lead that matches an existing business (e.g. a separate branch)', 'research.review': 'View all lead research and researchers’ results',
   'research.documents.view': 'View all research documents', 'research.documents.manage': 'Upload, assign, edit and delete research documents',
-  'leads.approve': 'Approve researched leads, choose the responsible employee and reassign leads',
+  'leads.assign': 'Assign a research lead to a salesperson', 'leads.assign_bulk': 'Assign many research leads at once', 'leads.reassign': 'Reassign a lead to another salesperson', 'leads.reassign_bulk': 'Reassign many leads at once',
+  'leads.approve': 'Former lead approval (kept for historical records; nothing waits for approval any more)',
   'training.view': 'Take assigned sales training', 'training.manage': 'Manage training programmes, assign and sign off trainees',
   'services.view': 'View service catalogue', 'services.manage': 'Manage services', 'packages.manage': 'Manage service packages',
   'projects.view': 'View projects', 'projects.create': 'Create projects', 'projects.edit': 'Edit projects', 'projects.delete': 'Archive projects',
@@ -143,6 +147,17 @@ GRANT_UPGRADES.push({
   },
 });
 
+/** Lead research and sales performance upgrade: assignment replaces approval; every right can be granted on its own. */
+const ASSIGNMENT = ['research.view', 'leads.assign', 'leads.assign_bulk', 'leads.reassign', 'leads.reassign_bulk', 'sales.performance.view', 'sales.targets.manage', 'research.duplicates.resolve', 'sales.corrections.manage', 'sales.leads.view_all', 'sales.leads.view_employee'];
+GRANT_UPGRADES.push({
+  id: '2027-01-sales-performance',
+  grants: {
+    director: [...ASSIGNMENT, 'research.create', 'research.edit', 'sales.settings.manage'],
+    marketing_manager: ASSIGNMENT,
+    sales_manager: [...ASSIGNMENT, 'sales.settings.manage'],
+  },
+});
+
 /** Management announcements: directors and operations managers (administrators can change this under Roles). */
 GRANT_UPGRADES.push({ id: '2026-12-announcements', grants: { director: ['notifications.announce'], operations_manager: ['notifications.announce'] } });
 
@@ -198,6 +213,9 @@ export const IMPLIED_BY: Record<string, string[]> = {
   'services.view': ['services.manage', 'packages.manage'],
   'targets.view': ['targets.manage', 'targets.approve', 'targets.configure', 'sales.targets.manage'],
   'targets.manage': ['sales.targets.manage'],
+  // The research workspace includes creating research (and editing one’s own, checked per record).
+  'research.create': ['research.prospects'], 'research.view': ['research.review'],
+  'leads.view': ['sales.leads.view_all', 'sales.leads.view_employee'],
 };
 
 /** Widest scope the principal has for a permission, or null if denied. */

@@ -32,6 +32,8 @@ const research = () => import('@/pages/research');
 const researchDocs = () => import('@/pages/researchDocuments');
 const leadProfile = () => import('@/pages/leadProfile');
 const leadDash = () => import('@/pages/leadDashboards');
+const salesPerf = () => import('@/pages/salesPerformance');
+const salesPlan = () => import('@/pages/salesPlanning');
 const activityLog = () => import('@/pages/activityLog');
 const targets = () => import('@/pages/targets');
 
@@ -46,7 +48,7 @@ const P = {
   Documents: L(comp, 'DocumentsPage'), Chat: L(comp, 'ChatPage'), Reports: L(comp, 'ReportsCentre'),
   Users: L(adm, 'UsersAdmin'), Roles: L(adm, 'RolesAdmin'), Workflows: L(adm, 'WorkflowsAdmin'), Integrations: L(adm, 'IntegrationsAdmin'), Audit: L(activityLog, 'ActivityLogPage'), RecycleBin: L(activityLog, 'RecycleBinPage'), Settings: L(adm, 'SettingsAdmin'),
   Portal: L(portal, 'PortalOverview'), PortalContent: L(portal, 'PortalContent'),
-  Campaigns: L(camp, 'CampaignsPage'), Campaign: L(camp, 'CampaignWorkspace'), Trial: L(trial, 'TrialDetail'), Training: L(train, 'TrainingHome'), TrainingEnrollment: L(train, 'TrainingEnrollmentPage'), LeadProfile: L(leadProfile, 'LeadProfile'), LeadManagement: L(leadDash, 'LeadManagementDashboard'), MyLeads: L(leadDash, 'MyLeadsDashboard'), Research: L(research, 'ResearchHome'), ResearchDocuments: L(researchDocs, 'ResearchDocumentsPage'), ResearchForm: L(research, 'ResearchForm'),
+  Campaigns: L(camp, 'CampaignsPage'), Campaign: L(camp, 'CampaignWorkspace'), Trial: L(trial, 'TrialDetail'), Training: L(train, 'TrainingHome'), TrainingEnrollment: L(train, 'TrainingEnrollmentPage'), LeadProfile: L(leadProfile, 'LeadProfile'), SalesPerformance: L(salesPerf, 'SalesPerformancePage'), MyPerformance: L(salesPerf, 'MyPerformancePage'), FollowUps: L(salesPerf, 'FollowUpsPage'), SalesTargets: L(salesPlan, 'SalesTargetsPage'), SalesPlans: L(salesPlan, 'SalesPlansPage'), ResearchRecap: L(salesPlan, 'ResearchRecapPage'), MyLeads: L(leadDash, 'MyLeadsDashboard'), Research: L(research, 'ResearchHome'), ResearchDocuments: L(researchDocs, 'ResearchDocumentsPage'), ResearchForm: L(research, 'ResearchForm'),
   Targets: L(targets, 'TargetsPage'),
   ResourceList: L(res, 'ResourceListPage'), ResourceDetail: L(res, 'ResourceDetailPage'), Account: L(auth, 'AccountPage'),
 };
@@ -94,7 +96,14 @@ export default function App() {
                 <Route path="sales/pipeline" element={S(<P.Pipeline />, 'sales.pipeline.view')} />
                 <Route path="sales/leads/:id" element={S(<P.LeadProfile />, 'leads.view')} />
                 <Route path="sales/my-leads" element={S(<P.MyLeads />, 'leads.view')} />
-                <Route path="sales/lead-management" element={S(<P.LeadManagement />, 'research.review')} />
+                {/* Former approvals dashboard; old bookmarks open its replacement. */}
+                <Route path="sales/lead-management" element={<Navigate to="/sales/performance" replace />} />
+                <Route path="sales/performance" element={S(<P.SalesPerformance />, 'sales.performance.view')} />
+                <Route path="sales/performance/me" element={S(<P.MyPerformance />)} />
+                <Route path="sales/follow-ups" element={S(<P.FollowUps />, 'leads.view')} />
+                <Route path="sales/targets" element={S(<P.SalesTargets />)} />
+                <Route path="sales/plans" element={S(<P.SalesPlans />)} />
+                <Route path="sales/recap" element={S(<P.ResearchRecap />)} />
                 <Route path="targets" element={S(<P.Targets />, 'targets.view')} />
                 <Route path="clients/:id" element={S(<P.ClientWorkspace />, 'clients.view')} />
                 <Route path="campaigns" element={S(<P.Campaigns />, 'campaigns.view')} />

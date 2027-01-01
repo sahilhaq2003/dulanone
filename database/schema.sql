@@ -753,6 +753,12 @@ CREATE TABLE `leads` (
   `approvedById` INTEGER NULL,
   `approvedAt` DATETIME(3) NULL,
   `approvalRemarks` TEXT NULL,
+  `stageEnteredAt` DATETIME(3) NULL,
+  `assignedById` INTEGER NULL,
+  `lostCategory` VARCHAR(60) NULL,
+  `lostDetails` JSON NULL,
+  `legacy` BOOLEAN NOT NULL DEFAULT false,
+  `legacyContact` BOOLEAN NOT NULL DEFAULT false,
   `archived` BOOLEAN NOT NULL DEFAULT false,
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updatedAt` DATETIME(3) NOT NULL,
@@ -897,9 +903,22 @@ CREATE TABLE `sales_calls` (
   `data` JSON NULL,
   `recordingUrl` VARCHAR(500) NULL,
   `recordingConfirmed` BOOLEAN NOT NULL DEFAULT false,
+  `contactNumber` VARCHAR(40) NULL,
+  `durationSeconds` INTEGER NULL,
+  `purpose` VARCHAR(20) NULL,
+  `stageKey` VARCHAR(40) NULL,
+  `meetingStatus` VARCHAR(40) NULL,
+  `noMeetingReason` TEXT NULL,
+  `packageStatus` VARCHAR(40) NULL,
+  `nextAction` VARCHAR(500) NULL,
+  `validatedAt` DATETIME(3) NULL,
+  `voidedAt` DATETIME(3) NULL,
+  `voidedById` INTEGER NULL,
+  `voidReason` TEXT NULL,
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
-  INDEX `sales_calls_userId_callAt_idx`(`userId`, `callAt`)
+  INDEX `sales_calls_userId_callAt_idx`(`userId`, `callAt`),
+  INDEX `sales_calls_purpose_validatedAt_idx`(`purpose`, `validatedAt`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE `sales_rates` (
@@ -2523,10 +2542,36 @@ CREATE TABLE `lead_research` (
   `initialProbability` INTEGER NULL,
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updatedAt` DATETIME(3) NOT NULL,
+  `city` VARCHAR(120) NULL,
+  `district` VARCHAR(60) NULL,
+  `profileUrls` JSON NULL,
+  `opportunityFlags` JSON NULL,
+  `researchNotes` TEXT NULL,
+  `sourcePlatform` VARCHAR(40) NULL,
+  `sourceUrls` JSON NULL,
+  `validAt` DATETIME(3) NULL,
+  `legacy` BOOLEAN NOT NULL DEFAULT false,
+  `legacyStatus` VARCHAR(30) NULL,
+  `nameKey` VARCHAR(190) NULL,
+  `phoneKey` VARCHAR(12) NULL,
+  `whatsappKey` VARCHAR(12) NULL,
+  `emailKey` VARCHAR(190) NULL,
+  `domainKey` VARCHAR(190) NULL,
+  `urlKeys` TEXT NULL,
+  `duplicateReason` TEXT NULL,
+  `duplicateById` INTEGER NULL,
+  `linkedLeadId` INTEGER NULL,
   PRIMARY KEY (`id`),
   UNIQUE INDEX `lead_research_referenceNo_key`(`referenceNo`),
   INDEX `lead_research_researcherId_status_idx`(`researcherId`, `status`),
-  INDEX `lead_research_status_submittedAt_idx`(`status`, `submittedAt`)
+  INDEX `lead_research_status_submittedAt_idx`(`status`, `submittedAt`),
+  INDEX `lead_research_researcherId_validAt_idx`(`researcherId`, `validAt`),
+  INDEX `lead_research_validAt_idx`(`validAt`),
+  INDEX `lead_research_phoneKey_idx`(`phoneKey`),
+  INDEX `lead_research_whatsappKey_idx`(`whatsappKey`),
+  INDEX `lead_research_emailKey_idx`(`emailKey`),
+  INDEX `lead_research_domainKey_idx`(`domainKey`),
+  INDEX `lead_research_nameKey_idx`(`nameKey`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE `research_documents` (
@@ -2593,6 +2638,188 @@ CREATE TABLE `lead_probability_changes` (
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   INDEX `lead_probability_changes_leadId_createdAt_idx`(`leadId`, `createdAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `lead_qualifications` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `leadId` INTEGER NOT NULL,
+  `data` JSON NOT NULL,
+  `completedAt` DATETIME(3) NULL,
+  `completedById` INTEGER NULL,
+  `updatedById` INTEGER NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `lead_qualifications_leadId_key`(`leadId`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `lead_contact_events` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `leadId` INTEGER NULL,
+  `leadName` VARCHAR(190) NOT NULL,
+  `userId` INTEGER NOT NULL,
+  `campaignId` INTEGER NULL,
+  `industry` VARCHAR(120) NULL,
+  `callId` INTEGER NULL,
+  `contactedAt` DATETIME(3) NOT NULL,
+  `voidedAt` DATETIME(3) NULL,
+  `voidedById` INTEGER NULL,
+  `voidReason` TEXT NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `lead_contact_events_leadId_key`(`leadId`),
+  INDEX `lead_contact_events_userId_contactedAt_idx`(`userId`, `contactedAt`),
+  INDEX `lead_contact_events_contactedAt_idx`(`contactedAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `lead_win_events` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `leadId` INTEGER NULL,
+  `leadName` VARCHAR(190) NOT NULL,
+  `userId` INTEGER NULL,
+  `dealId` INTEGER NULL,
+  `clientId` INTEGER NULL,
+  `campaignId` INTEGER NULL,
+  `industry` VARCHAR(120) NULL,
+  `value` DECIMAL(18, 2) NOT NULL DEFAULT 0,
+  `criterion` VARCHAR(30) NOT NULL,
+  `wonAt` DATETIME(3) NOT NULL,
+  `voidedAt` DATETIME(3) NULL,
+  `voidedById` INTEGER NULL,
+  `voidReason` TEXT NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `lead_win_events_leadId_key`(`leadId`),
+  INDEX `lead_win_events_userId_wonAt_idx`(`userId`, `wonAt`),
+  INDEX `lead_win_events_wonAt_idx`(`wonAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `lead_lost_events` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `leadId` INTEGER NULL,
+  `leadName` VARCHAR(190) NOT NULL,
+  `userId` INTEGER NULL,
+  `ownerId` INTEGER NULL,
+  `campaignId` INTEGER NULL,
+  `industry` VARCHAR(120) NULL,
+  `fromStage` VARCHAR(40) NOT NULL,
+  `category` VARCHAR(60) NOT NULL,
+  `explanation` TEXT NOT NULL,
+  `details` JSON NULL,
+  `lostAt` DATETIME(3) NOT NULL,
+  `reopenedAt` DATETIME(3) NULL,
+  `emailedAt` DATETIME(3) NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  INDEX `lead_lost_events_ownerId_lostAt_idx`(`ownerId`, `lostAt`),
+  INDEX `lead_lost_events_lostAt_idx`(`lostAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `lead_stage_history` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `leadId` INTEGER NOT NULL,
+  `fromKey` VARCHAR(40) NULL,
+  `toKey` VARCHAR(40) NOT NULL,
+  `userId` INTEGER NULL,
+  `ownerId` INTEGER NULL,
+  `source` VARCHAR(30) NOT NULL,
+  `reason` TEXT NULL,
+  `enteredAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `lead_stage_history_leadId_enteredAt_idx`(`leadId`, `enteredAt`),
+  INDEX `lead_stage_history_toKey_enteredAt_idx`(`toKey`, `enteredAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `lead_assignments` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `leadId` INTEGER NOT NULL,
+  `fromUserId` INTEGER NULL,
+  `toUserId` INTEGER NULL,
+  `byUserId` INTEGER NULL,
+  `bulk` BOOLEAN NOT NULL DEFAULT false,
+  `reason` TEXT NULL,
+  `assignedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `lead_assignments_leadId_assignedAt_idx`(`leadId`, `assignedAt`),
+  INDEX `lead_assignments_toUserId_assignedAt_idx`(`toUserId`, `assignedAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `lead_follow_ups` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `leadId` INTEGER NOT NULL,
+  `userId` INTEGER NULL,
+  `dueAt` DATETIME(3) NOT NULL,
+  `status` VARCHAR(20) NOT NULL DEFAULT 'pending',
+  `callId` INTEGER NULL,
+  `closedAt` DATETIME(3) NULL,
+  `closedById` INTEGER NULL,
+  `note` TEXT NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  INDEX `lead_follow_ups_leadId_status_idx`(`leadId`, `status`),
+  INDEX `lead_follow_ups_userId_dueAt_idx`(`userId`, `dueAt`),
+  INDEX `lead_follow_ups_status_dueAt_idx`(`status`, `dueAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `sales_target_settings` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `type` VARCHAR(20) NOT NULL,
+  `userId` INTEGER NULL,
+  `roleKey` VARCHAR(60) NULL,
+  `departmentId` INTEGER NULL,
+  `effectiveFrom` DATE NOT NULL,
+  `active` BOOLEAN NOT NULL DEFAULT true,
+  `daily` INTEGER NOT NULL,
+  `weekly` INTEGER NULL,
+  `monthly` INTEGER NULL,
+  `workingDays` INTEGER NULL,
+  `monthlyWins` INTEGER NULL,
+  `followUpPct` INTEGER NOT NULL DEFAULT 100,
+  `reason` TEXT NULL,
+  `createdById` INTEGER NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  INDEX `sales_target_settings_type_userId_effectiveFrom_idx`(`type`, `userId`, `effectiveFrom`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `sales_plans` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `userId` INTEGER NOT NULL,
+  `periodType` VARCHAR(10) NOT NULL,
+  `periodStart` DATE NOT NULL,
+  `periodEnd` DATE NOT NULL,
+  `workingDays` INTEGER NULL,
+  `researchTarget` INTEGER NULL,
+  `contactTarget` INTEGER NULL,
+  `winTarget` INTEGER NULL,
+  `revenueTarget` DECIMAL(18, 2) NULL,
+  `followUpTarget` INTEGER NULL,
+  `meetingTarget` INTEGER NULL,
+  `industries` JSON NULL,
+  `campaignIds` JSON NULL,
+  `activities` TEXT NULL,
+  `carryForward` TEXT NULL,
+  `createdById` INTEGER NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `sales_plans_userId_periodType_periodStart_key`(`userId`, `periodType`, `periodStart`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `research_recaps` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `userId` INTEGER NOT NULL,
+  `month` VARCHAR(7) NOT NULL,
+  `areas` TEXT NULL,
+  `observations` TEXT NULL,
+  `challenges` TEXT NULL,
+  `outstanding` TEXT NULL,
+  `opportunities` TEXT NULL,
+  `recommendations` TEXT NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `research_recaps_userId_month_key`(`userId`, `month`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- Foreign keys
@@ -2814,11 +3041,19 @@ ALTER TABLE `training_enrollments` ADD CONSTRAINT `training_enrollments_programI
 ALTER TABLE `training_enrollments` ADD CONSTRAINT `training_enrollments_userId_fkey` FOREIGN KEY (`userId`) REFERENCES `users`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `training_progress` ADD CONSTRAINT `training_progress_enrollmentId_fkey` FOREIGN KEY (`enrollmentId`) REFERENCES `training_enrollments`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `training_progress` ADD CONSTRAINT `training_progress_moduleId_fkey` FOREIGN KEY (`moduleId`) REFERENCES `training_modules`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `lead_research` ADD CONSTRAINT `lead_research_linkedLeadId_fkey` FOREIGN KEY (`linkedLeadId`) REFERENCES `leads`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `lead_communications` ADD CONSTRAINT `lead_communications_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `lead_communications` ADD CONSTRAINT `lead_communications_researchId_fkey` FOREIGN KEY (`researchId`) REFERENCES `lead_research`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `lead_email_activities` ADD CONSTRAINT `lead_email_activities_researchId_fkey` FOREIGN KEY (`researchId`) REFERENCES `lead_research`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `lead_email_activities` ADD CONSTRAINT `lead_email_activities_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `lead_probability_changes` ADD CONSTRAINT `lead_probability_changes_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `lead_qualifications` ADD CONSTRAINT `lead_qualifications_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `lead_contact_events` ADD CONSTRAINT `lead_contact_events_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE `lead_win_events` ADD CONSTRAINT `lead_win_events_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE `lead_lost_events` ADD CONSTRAINT `lead_lost_events_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE `lead_stage_history` ADD CONSTRAINT `lead_stage_history_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `lead_assignments` ADD CONSTRAINT `lead_assignments_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `lead_follow_ups` ADD CONSTRAINT `lead_follow_ups_leadId_fkey` FOREIGN KEY (`leadId`) REFERENCES `leads`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- Full-text search for chat (Prisma does not manage this index)
 CREATE FULLTEXT INDEX `chat_messages_body_ft` ON `chat_messages`(`body`);

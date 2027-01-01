@@ -7,7 +7,7 @@
  * record exists, and history is available for any past period.
  */
 import { prisma, dateOnly } from '../../lib/core.js';
-import { addDays, aggregateEvents } from '@dulan/domain';
+import { addDays, aggregateEvents, FAILED_CALL_OUTCOMES } from '@dulan/domain';
 
 export interface MetricEvent { key: string; userId: number | null; at: Date; value: number; leadId: number | null; campaignId: number | null }
 export interface MetricWindow { start: string; end: string; from: Date; to: Date }
@@ -16,7 +16,8 @@ export interface SourceDef { key: string; label: string; description: string; un
 /** Local (Asia/Colombo) calendar window → instants; `to` is exclusive. */
 export const metricWindow = (start: string, end: string): MetricWindow => ({ start, end, from: new Date(`${start}T00:00:00+05:30`), to: new Date(`${addDays(end, 1)}T00:00:00+05:30`) });
 
-const FAILED_CALL = ['No Answer', 'No answer', 'Busy', 'Invalid Number'];
+/** The outcome filters of the sales dashboards, so both modules agree on what an answered call is. */
+const FAILED_CALL = FAILED_CALL_OUTCOMES;
 const STAGE_LOG_ACTIONS = ['leads.stage', 'campaigns.lead_status'];
 
 async function leadInfo(ids: (number | null | undefined)[]): Promise<Map<number, { ownerId: number | null; campaignId: number | null }>> {
@@ -32,7 +33,7 @@ async function leadInfo(ids: (number | null | undefined)[]): Promise<Map<number,
 /** Contact events: logged calls, emails and WhatsApp/other channel messages on leads. */
 async function contactEvents(w: MetricWindow) {
   const [calls, emails, msgs] = await Promise.all([
-    prisma.salesCall.findMany({ where: { callAt: { gte: w.from, lt: w.to }, leadId: { not: null } }, select: { id: true, userId: true, leadId: true, callAt: true } }),
+    prisma.salesCall.findMany({ where: { voidedAt: null, callAt: { gte: w.from, lt: w.to }, leadId: { not: null } }, select: { id: true, userId: true, leadId: true, callAt: true } }),
     prisma.leadEmailActivity.findMany({ where: { sentAt: { gte: w.from, lt: w.to }, leadId: { not: null } }, select: { id: true, userId: true, leadId: true, sentAt: true } }),
     prisma.activity.findMany({ where: { entityType: 'lead', kind: 'whatsapp', createdAt: { gte: w.from, lt: w.to } }, select: { id: true, userId: true, entityId: true, createdAt: true } }),
   ]);
@@ -74,22 +75,46 @@ export const SOURCES: SourceDef[] = [
       .map((r) => ({ key: `r${r.id}`, userId: r.researcherId, at: r.createdAt, value: 1, leadId: r.lead?.id ?? null, campaignId: r.campaignId })),
   },
   {
-    key: 'research.verified', label: 'Verified leads (submitted for approval)', unit: 'count', aggregation: 'count',
-    description: 'Research records the researcher completed, verified and submitted for approval in the period.',
+    key: 'research.verified', label: 'Valid research leads', unit: 'count', aggregation: 'count',
+    description: 'Research records the researcher completed with every mandatory detail and source URL in the period. Each record counts once.',
     fetch: async (w) => (await prisma.leadResearch.findMany({ where: { submittedAt: { gte: w.from, lt: w.to }, status: { not: 'Draft' } }, select: { id: true, researcherId: true, submittedAt: true, campaignId: true } }))
       .map((r) => ({ key: `r${r.id}`, userId: r.researcherId, at: r.submittedAt!, value: 1, leadId: null, campaignId: r.campaignId })),
   },
   {
-    key: 'research.qualified', label: 'Qualified leads (research approved)', unit: 'count', aggregation: 'count',
-    description: 'Researched leads approved by a lead approver in the period, credited to the researcher.',
-    fetch: async (w) => (await prisma.leadResearch.findMany({ where: { approvedAt: { gte: w.from, lt: w.to } }, select: { id: true, researcherId: true, approvedAt: true, campaignId: true, lead: { select: { id: true } } } }))
-      .map((r) => ({ key: `r${r.id}`, userId: r.researcherId, at: r.approvedAt!, value: 1, leadId: r.lead?.id ?? null, campaignId: r.campaignId })),
+    key: 'research.qualified', label: 'Qualified leads (assigned to sales)', unit: 'count', aggregation: 'count',
+    description: 'Researched leads first assigned to a salesperson in the period (approved ones under the former approval process), credited to the researcher.',
+    fetch: async (w) => {
+      const select = { id: true, researcherId: true, approvedAt: true, campaignId: true, lead: { select: { id: true } } } as const;
+      const [approved, moved] = await Promise.all([
+        prisma.leadResearch.findMany({ where: { approvedAt: { gte: w.from, lt: w.to } }, select }),
+        prisma.leadResearch.findMany({ where: { approvedAt: null, lead: { assignments: { some: { assignedAt: { gte: w.from, lt: w.to } } } } }, select: { ...select, lead: { select: { id: true, assignments: { orderBy: { assignedAt: 'asc' }, take: 1, select: { assignedAt: true } } } } } }),
+      ]);
+      return [...approved.map((r) => ({ r, at: r.approvedAt! })), ...moved.map((r) => ({ r, at: r.lead!.assignments[0]!.assignedAt })).filter((x) => x.at >= w.from && x.at < w.to)]
+        .map(({ r, at }) => ({ key: `r${r.id}`, userId: r.researcherId, at, value: 1, leadId: r.lead?.id ?? null, campaignId: r.campaignId }));
+    },
   },
   {
     key: 'research.uploaded', label: 'Leads uploaded to CRM', unit: 'count', aggregation: 'count',
-    description: 'New CRM lead records created from the researcher’s approved research (linking to an existing lead does not count).',
+    description: 'New CRM lead records created from the researcher’s research when it is assigned (linking to an existing lead does not count).',
     fetch: async (w) => (await prisma.lead.findMany({ where: { createdAt: { gte: w.from, lt: w.to }, researchId: { not: null } }, select: { id: true, createdAt: true, campaignId: true, research: { select: { researcherId: true } } } }))
       .map((l) => ({ key: `l${l.id}`, userId: l.research?.researcherId ?? null, at: l.createdAt, value: 1, leadId: l.id, campaignId: l.campaignId })),
+  },
+  // ------------------------------------------------------------ sales performance events (same records as the sales dashboards)
+  {
+    key: 'sales.first_contacts', label: 'New contacts (first successful contact)', unit: 'count', aggregation: 'count',
+    description: 'Leads contacted successfully for the first time with a completed calling form and call evidence. Each lead counts once ever.',
+    fetch: async (w) => (await prisma.leadContactEvent.findMany({ where: { voidedAt: null, contactedAt: { gte: w.from, lt: w.to } } })).map((e) => ({ key: `e${e.id}`, userId: e.userId, at: e.contactedAt, value: 1, leadId: e.leadId, campaignId: e.campaignId })),
+  },
+  {
+    key: 'sales.follow_up_activities', label: 'Completed follow-up activities', unit: 'count', aggregation: 'count',
+    description: 'Follow-up calls with outcome, evidence, customer response, meeting status and next action.',
+    fetch: async (w) => withLeads(await prisma.salesCall.findMany({ where: { voidedAt: null, purpose: 'follow_up', validatedAt: { gte: w.from, lt: w.to } }, select: { id: true, userId: true, leadId: true, validatedAt: true } }),
+      (c, l) => ({ key: `c${c.id}`, userId: c.userId, at: c.validatedAt!, value: 1, leadId: c.leadId, campaignId: l?.campaignId ?? null })),
+  },
+  {
+    key: 'sales.wins', label: 'Won leads (validated)', unit: 'count', aggregation: 'count',
+    description: 'Leads won under the configured winning rule. Each lead counts once.',
+    fetch: async (w) => (await prisma.leadWinEvent.findMany({ where: { voidedAt: null, wonAt: { gte: w.from, lt: w.to } } })).map((e) => ({ key: `w${e.id}`, userId: e.userId, at: e.wonAt, value: 1, leadId: e.leadId, campaignId: e.campaignId })),
   },
   // ------------------------------------------------------------ outreach
   {
@@ -100,13 +125,13 @@ export const SOURCES: SourceDef[] = [
   {
     key: 'outreach.calls', label: 'Outbound calls completed', unit: 'count', aggregation: 'count',
     description: 'Sales calls logged against leads in the period.',
-    fetch: async (w) => withLeads(await prisma.salesCall.findMany({ where: { callAt: { gte: w.from, lt: w.to }, leadId: { not: null } }, select: { id: true, userId: true, leadId: true, callAt: true } }),
+    fetch: async (w) => withLeads(await prisma.salesCall.findMany({ where: { voidedAt: null, callAt: { gte: w.from, lt: w.to }, leadId: { not: null } }, select: { id: true, userId: true, leadId: true, callAt: true } }),
       (c, l) => ({ key: `c${c.id}`, userId: c.userId, at: c.callAt, value: 1, leadId: c.leadId, campaignId: l?.campaignId ?? null })),
   },
   {
     key: 'outreach.successful_calls', label: 'Successful calls', unit: 'count', aggregation: 'count',
     description: 'Logged calls where the customer was reached (not “No answer”, “Busy” or “Invalid number”).',
-    fetch: async (w) => withLeads(await prisma.salesCall.findMany({ where: { callAt: { gte: w.from, lt: w.to }, leadId: { not: null }, outcome: { notIn: FAILED_CALL, not: null } }, select: { id: true, userId: true, leadId: true, callAt: true } }),
+    fetch: async (w) => withLeads(await prisma.salesCall.findMany({ where: { voidedAt: null, callAt: { gte: w.from, lt: w.to }, leadId: { not: null }, outcome: { notIn: FAILED_CALL, not: null } }, select: { id: true, userId: true, leadId: true, callAt: true } }),
       (c, l) => ({ key: `c${c.id}`, userId: c.userId, at: c.callAt, value: 1, leadId: c.leadId, campaignId: l?.campaignId ?? null })),
   },
   {
@@ -126,7 +151,7 @@ export const SOURCES: SourceDef[] = [
       for (let i = 0; i < ids.length; i += 2000) {
         const chunk = ids.slice(i, i + 2000);
         const [c, e, m] = await Promise.all([
-          prisma.salesCall.groupBy({ by: ['leadId'], where: { leadId: { in: chunk } }, _min: { callAt: true } }),
+          prisma.salesCall.groupBy({ by: ['leadId'], where: { voidedAt: null, leadId: { in: chunk } }, _min: { callAt: true } }),
           prisma.leadEmailActivity.groupBy({ by: ['leadId'], where: { leadId: { in: chunk } }, _min: { sentAt: true } }),
           prisma.activity.groupBy({ by: ['entityId'], where: { entityType: 'lead', kind: 'whatsapp', entityId: { in: chunk } }, _min: { createdAt: true } }),
         ]);
