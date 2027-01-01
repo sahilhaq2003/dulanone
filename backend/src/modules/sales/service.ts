@@ -252,7 +252,7 @@ export async function assignResearch(u: AuthUser, i: AssignInput, owner: { id: n
       const client = (await businessDuplicates({ name: r.companyName, phone: r.phone, whatsapp: r.whatsapp, email: r.email, website: r.website }, { researchId: r.id }, tx)).find((m) => m.kind === 'client' && m.strength === 'confirmed');
       const lead = await tx.lead.create({ data: {
         referenceNo: await nextNumber(tx, 'lead', REFERENCE_PREFIXES.lead), name: r.companyName, contactPerson: r.contactPerson, jobTitle: r.designation, phone: r.phone ?? r.whatsapp, email: r.email, businessType: r.businessType ?? r.industry, industryId: industry?.id ?? null,
-        source: 'Lead research', salesTrack: 'outbound', commMethod: 'outbound', campaignId: r.campaignId, campaignStatus: r.campaignId ? 'New' : null, stageId: stage.id, stageEnteredAt: now, ownerId: owner.id, assignedAt: now, assignedById: u.id, priority: r.priority, winProbability: 10, researchId: r.id,
+        source: 'Lead research', salesTrack: 'outbound', commMethod: 'outbound', campaignId: r.campaignId, campaignStatus: r.campaignId ? 'New' : null, stageId: stage.id, stageEnteredAt: now, ownerId: owner.id, assignedAt: now, assignedById: u.id, createdById: r.researcherId, priority: r.priority, winProbability: 10, researchId: r.id,
         selectedServices: r.services ?? undefined, screeningNotes: r.researchNotes ?? ([r.description, r.problems, r.findings].filter(Boolean).join('\n\n') || null), clientId: client?.id ?? null, intakeData: json(leadIntake(r)),
       } });
       await tx.leadStageHistory.create({ data: { leadId: lead.id, toKey: 'new', userId: u.id, ownerId: owner.id, source: 'assignment', enteredAt: now } });

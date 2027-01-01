@@ -214,6 +214,7 @@ resourcesRouter.post('/r/:resource', route(async (req, res) => {
   const data = toPrismaData(def, input, u);
   if (def.stampUser && data[def.stampUser] == null) data[def.stampUser] = u.id;
   if (u.kind === 'CLIENT') throw forbidden();
+  if (def.key === 'leads') data.createdById = u.id;
   if (def.key === 'leads') await checkNewLead(u, data, req.query.allowDuplicate === '1');
   const created = await prisma.$transaction(async (tx) => {
     if (def.key === 'employees') data.employeeNo = await nextEmployeeNo(tx);

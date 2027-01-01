@@ -7,7 +7,7 @@ All notable changes to Dulan One are recorded here. Versions follow semantic ver
 ### Added
 - **Sales performance**: daily, weekly and monthly results calculated from recorded work, personal and management dashboards with the records behind every figure, dated targets, plans, carry-forward, monthly research recap and 15 reports.
 - Customer calling form, call evidence (duration and screenshot), stage conditions, stage durations with warnings, follow-up list, Lost reasons with automatic email.
-- **Salesperson Leads** (Administration, super administrators only): all leads of one salesperson with filters and Excel, CSV and PDF download.
+- **Salesperson Leads** (Administration, super administrators only): all leads a salesperson is assigned to or created, with stage, campaign and date filters and Excel, CSV and PDF download.
 - Single and bulk assignment and reassignment of research leads with history; individual permissions.
 
 ### Changed

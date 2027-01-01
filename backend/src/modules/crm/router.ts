@@ -362,7 +362,7 @@ crmRouter.post('/sales/leads/import/confirm', route(async (req, res) => {
   const created = await prisma.$transaction(async (tx) => {
     const ids: number[] = [];
     for (const r of rows) {
-      const lead = await tx.lead.create({ data: { referenceNo: await nextNumber(tx, 'lead', REFERENCE_PREFIXES.lead), name: r.name, contactPerson: r.contactPerson, phone: r.phone, email: r.email, source: r.source, notes: r.notes, stageId: stageId('new'), ownerId: u.id, assignedAt: new Date() } });
+      const lead = await tx.lead.create({ data: { referenceNo: await nextNumber(tx, 'lead', REFERENCE_PREFIXES.lead), name: r.name, contactPerson: r.contactPerson, phone: r.phone, email: r.email, source: r.source, notes: r.notes, stageId: stageId('new'), ownerId: u.id, createdById: u.id, assignedAt: new Date() } });
       await startLead(tx, lead, u.id, 'import');
       ids.push(lead.id);
     }

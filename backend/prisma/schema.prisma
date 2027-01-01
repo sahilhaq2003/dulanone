@@ -1090,6 +1090,8 @@ model Lead {
   // Sales performance: when the current stage started, who assigned it, and the structured Lost reason.
   stageEnteredAt     DateTime?
   assignedById       Int?
+  // The user who added the lead; for a lead from research, the researcher. Empty when it was never recorded.
+  createdById        Int?
   lostCategory       String?   @db.VarChar(60)
   lostDetails        Json?
   // legacy: existed before this tracking. legacyContact: the customer had already been contacted then, so it is never a new contact.
@@ -1127,6 +1129,7 @@ model Lead {
 
   @@index([stageId])
   @@index([ownerId])
+  @@index([createdById])
   @@index([nextFollowUpAt])
   @@index([campaignId, campaignStatus])
   @@map("leads")

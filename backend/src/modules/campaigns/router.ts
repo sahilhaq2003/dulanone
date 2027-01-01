@@ -275,7 +275,7 @@ campaignsRouter.post('/campaigns/:id/leads', route(async (req, res) => {
         referenceNo: await nextNumber(tx, 'lead', REFERENCE_PREFIXES.lead), name: b.name, contactPerson: b.contactPerson || null, phone: b.phone || null, email: b.email || null,
         jobTitle: b.jobTitle || null, businessType: b.businessType || null, marketingGoal: b.marketingGoal || null, budget: b.budget || null, industryId: b.industryId ?? null,
         source: b.source ?? (b.metaLeadId ? 'Facebook' : b.salesTrack === 'outbound' ? 'Cold call' : 'Other'), salesTrack: b.salesTrack, metaLeadId: b.metaLeadId || null,
-        screeningNotes: b.screeningNotes || null, intakeData: (b.intakeData ?? undefined) as Prisma.InputJsonValue | undefined, ownerId, stageId: stage.id, campaignId: c.id, campaignStatus: 'New',
+        screeningNotes: b.screeningNotes || null, intakeData: (b.intakeData ?? undefined) as Prisma.InputJsonValue | undefined, ownerId, createdById: u.id, stageId: stage.id, campaignId: c.id, campaignStatus: 'New',
         clientId: b.linkClientId ?? null, nextFollowUpAt: followUpAnyTimeToday(),
       },
     });

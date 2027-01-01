@@ -393,14 +393,14 @@ run('Sales department workflow (integration)', () => {
   });
 
   it('salesperson leads report: super administrator only, all leads of one person, same rows in every format', async () => {
-    const url = '/api/sales/salesperson-leads', read = (q: object, who = 'admin') => http().get(url).set(as(who)).query({ userId: ids.sachini, ...q });
+    const url = '/api/sales/salesperson-leads', read = (q: object, who = 'admin') => http().get(url).set(as(who)).query({ userId: ids.sachini, by: 'assigned', ...q });
     for (const who of ['sm', 'sachini', 'researcher']) { expect((await read({}, who)).status).toBe(403); expect((await read({ format: 'csv' }, who)).status).toBe(403); expect((await http().get(`${url}/people`).set(as(who))).status).toBe(403); }
     const where = { ownerId: ids.sachini!, archived: false }, mine = await prisma.lead.findMany({ where, include: { stage: true }, orderBy: { id: 'desc' } });
     expect(mine.length).toBeGreaterThan(0);
     const all = (await read({})).body;
     expect([all.total, all.stages.reduce((a: number, s: { count: number }) => a + s.count, 0)]).toEqual([mine.length, mine.length]);
     expect(all.data.map((r: { id: number }) => r.id)).toEqual(mine.slice(0, 50).map((l) => l.id));
-    expect((await http().get(`${url}/people`).set(as('admin'))).body.data.find((p: { id: number }) => p.id === ids.sachini).leads).toBe(mine.length);
+    expect((await http().get(`${url}/people`).set(as('admin'))).body.data.find((p: { id: number }) => p.id === ids.sachini).leads.assigned).toBe(mine.length);
     const stageId = mine[0]!.stageId, inStage = mine.filter((l) => l.stageId === stageId).length;
     expect((await read({ stageId })).body.total).toBe(inStage);
     expect((await read({ to: '2020-01-01' })).body.total).toBe(0);
@@ -412,9 +412,30 @@ run('Sales department workflow (integration)', () => {
     const other = await prisma.lead.findFirst({ where: { ownerId: { not: ids.sachini! } } });
     if (other) expect(csv.text).not.toContain(other.referenceNo);
     for (const [format, magic] of [['xlsx', 'PK'], ['pdf', '%PDF']] as const) { const r = await read({ format }).buffer(true).parse((res, cb) => { const b: Buffer[] = []; res.on('data', (x: Buffer) => b.push(x)); res.on('end', () => cb(null, Buffer.concat(b))); }); expect([r.status, (r.body as Buffer).subarray(0, magic.length).toString()]).toEqual([200, magic]); }
+    // Created by: a lead Sachini added for a colleague, and leads that came from research.
+    const added = await http().post('/api/r/leads').set(as('sachini')).send({ name: `Own find ${key().slice(0, 8)}`, phone: '0719876543', stageId: mine[0]!.stageId });
+    expect(added.status).toBe(201); await prisma.lead.update({ where: { id: added.body.data.id }, data: { ownerId: ids.sales2 } });
+    const list = async (q: object) => (await read(q)).body, idsOf = (b: { data: { id: number }[] }) => b.data.map((r) => r.id);
+    expect((await list({ by: 'created' })).data).toMatchObject([{ id: added.body.data.id, createdBy: 'sachini', owner: 'sales2' }]);
+    expect((await list({})).total).toBe(mine.length);
+    expect((await list({ by: 'any' })).total).toBe(mine.length + 1);
+    expect(idsOf(await list({ by: undefined }))).toContain(added.body.data.id);
+    const found = await list({ by: 'created', userId: ids.researcher });
+    expect(found.total).toBe(await prisma.lead.count({ where: { research: { researcherId: ids.researcher }, archived: false } })); expect(found.total).toBeGreaterThan(0);
+    expect((await http().get(`${url}/people`).set(as('admin'))).body.data.find((p: { id: number }) => p.id === ids.sachini).leads).toEqual({ any: mine.length + 1, assigned: mine.length, created: 1 });
+    // Campaign filter, in the list and in the download.
+    const camp = await prisma.salesCampaign.findFirstOrThrow(), tagged = mine[1]!, before = tagged.campaignId;
+    await prisma.lead.update({ where: { id: tagged.id }, data: { campaignId: camp.id } });
+    const now = await prisma.lead.findMany({ where }), inCamp = now.filter((l) => l.campaignId === camp.id);
+    const byCamp = await list({ campaign: camp.id });
+    expect([byCamp.total, byCamp.stages.reduce((a: number, s: { count: number }) => a + s.count, 0)]).toEqual([inCamp.length, inCamp.length]); expect(idsOf(byCamp)).toContain(tagged.id);
+    expect((await list({ campaign: 'none' })).total).toBe(now.filter((l) => l.campaignId === null).length);
+    const sheet = (await read({ campaign: camp.id, format: 'csv' })).text; expect(sheet).toContain(tagged.referenceNo); expect(sheet.trim().split('\n')).toHaveLength(inCamp.length + 1);
+    expect((await read({ campaign: 'x' })).status).toBe(422);
+    await prisma.lead.update({ where: { id: tagged.id }, data: { campaignId: before } });
     const hidden = await assigned(); await prisma.lead.update({ where: { id: hidden.id }, data: { archived: true } });
     expect([(await read({})).body.total, (await read({ archived: 'true' })).body.total]).toEqual([mine.length, mine.length + (await prisma.lead.count({ where: { ownerId: ids.sachini!, archived: true } }))]);
-    expect(await prisma.auditLog.count({ where: { action: 'report.exported', entityId: 'salesperson-leads', userId: ids.admin } })).toBe(3);
+    expect(await prisma.auditLog.count({ where: { action: 'report.exported', entityId: 'salesperson-leads', userId: ids.admin } })).toBe(4);
   });
 
   it('39: legacy records stay open and readable and never create a new contact', async () => {

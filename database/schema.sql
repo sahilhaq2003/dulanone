@@ -755,6 +755,7 @@ CREATE TABLE `leads` (
   `approvalRemarks` TEXT NULL,
   `stageEnteredAt` DATETIME(3) NULL,
   `assignedById` INTEGER NULL,
+  `createdById` INTEGER NULL,
   `lostCategory` VARCHAR(60) NULL,
   `lostDetails` JSON NULL,
   `legacy` BOOLEAN NOT NULL DEFAULT false,
@@ -768,6 +769,7 @@ CREATE TABLE `leads` (
   UNIQUE INDEX `leads_researchId_key`(`researchId`),
   INDEX `leads_stageId_idx`(`stageId`),
   INDEX `leads_ownerId_idx`(`ownerId`),
+  INDEX `leads_createdById_idx`(`createdById`),
   INDEX `leads_nextFollowUpAt_idx`(`nextFollowUpAt`),
   INDEX `leads_campaignId_campaignStatus_idx`(`campaignId`, `campaignStatus`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
