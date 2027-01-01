@@ -85,6 +85,8 @@ export const NAVIGATION: NavGroup[] = [
   ] },
   { label: 'Administration', items: [
     { label: 'Users', to: '/admin/users', icon: UserCog, permission: 'admin.users' },
+    // '*' is held only by super administrators.
+    { label: 'Salesperson Leads', to: '/admin/salesperson-leads', icon: ClipboardList, permission: '*' },
     { label: 'Roles and Permissions', to: '/admin/roles', icon: ShieldCheck, permission: 'admin.roles' },
     { label: 'Workflow Settings', to: '/admin/workflows', icon: Workflow, permission: 'admin.workflows' },
     { label: 'Integrations', to: '/admin/integrations', icon: Plug, permission: 'admin.integrations' },

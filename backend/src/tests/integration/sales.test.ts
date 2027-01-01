@@ -392,6 +392,31 @@ run('Sales department workflow (integration)', () => {
     expect(monthly.find((x: { employee: string; type: string }) => x.employee === 'sachini' && x.type === 'Customer acquisition')).toMatchObject({ target: 500, winTarget: 50 });
   });
 
+  it('salesperson leads report: super administrator only, all leads of one person, same rows in every format', async () => {
+    const url = '/api/sales/salesperson-leads', read = (q: object, who = 'admin') => http().get(url).set(as(who)).query({ userId: ids.sachini, ...q });
+    for (const who of ['sm', 'sachini', 'researcher']) { expect((await read({}, who)).status).toBe(403); expect((await read({ format: 'csv' }, who)).status).toBe(403); expect((await http().get(`${url}/people`).set(as(who))).status).toBe(403); }
+    const where = { ownerId: ids.sachini!, archived: false }, mine = await prisma.lead.findMany({ where, include: { stage: true }, orderBy: { id: 'desc' } });
+    expect(mine.length).toBeGreaterThan(0);
+    const all = (await read({})).body;
+    expect([all.total, all.stages.reduce((a: number, s: { count: number }) => a + s.count, 0)]).toEqual([mine.length, mine.length]);
+    expect(all.data.map((r: { id: number }) => r.id)).toEqual(mine.slice(0, 50).map((l) => l.id));
+    expect((await http().get(`${url}/people`).set(as('admin'))).body.data.find((p: { id: number }) => p.id === ids.sachini).leads).toBe(mine.length);
+    const stageId = mine[0]!.stageId, inStage = mine.filter((l) => l.stageId === stageId).length;
+    expect((await read({ stageId })).body.total).toBe(inStage);
+    expect((await read({ to: '2020-01-01' })).body.total).toBe(0);
+    expect((await read({ from: today, to: today })).body.total).toBe(mine.filter((l) => localYmd(l.createdAt) === today).length);
+    expect((await read({ from: today, to: '2020-01-01' })).status).toBe(400);
+    const csv = await read({ format: 'csv' }), refs = mine.map((l) => l.referenceNo);
+    expect(csv.headers['content-disposition']).toMatch(/leads-sachini-.*\.csv/);
+    for (const r of refs) expect(csv.text).toContain(r);
+    const other = await prisma.lead.findFirst({ where: { ownerId: { not: ids.sachini! } } });
+    if (other) expect(csv.text).not.toContain(other.referenceNo);
+    for (const [format, magic] of [['xlsx', 'PK'], ['pdf', '%PDF']] as const) { const r = await read({ format }).buffer(true).parse((res, cb) => { const b: Buffer[] = []; res.on('data', (x: Buffer) => b.push(x)); res.on('end', () => cb(null, Buffer.concat(b))); }); expect([r.status, (r.body as Buffer).subarray(0, magic.length).toString()]).toEqual([200, magic]); }
+    const hidden = await assigned(); await prisma.lead.update({ where: { id: hidden.id }, data: { archived: true } });
+    expect([(await read({})).body.total, (await read({ archived: 'true' })).body.total]).toEqual([mine.length, mine.length + (await prisma.lead.count({ where: { ownerId: ids.sachini!, archived: true } }))]);
+    expect(await prisma.auditLog.count({ where: { action: 'report.exported', entityId: 'salesperson-leads', userId: ids.admin } })).toBe(3);
+  });
+
   it('39: legacy records stay open and readable and never create a new contact', async () => {
     const stage = await prisma.pipelineStage.findUniqueOrThrow({ where: { key: 'contacted' } });
     const old = await prisma.lead.create({ data: { referenceNo: 'OLD-1', name: 'Old customer', stageId: stage.id, ownerId: ids.sachini, legacy: true, legacyContact: true, stageEnteredAt: new Date() } });

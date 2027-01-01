@@ -46,14 +46,18 @@ export async function toPdf(title: string, subtitle: string, columns: Column[], 
   header();
   doc.font('Helvetica').fontSize(8).fillColor('#1c2b42');
   for (const r of rows) {
-    if (doc.y > doc.page.height - 60) { doc.addPage(); header(); doc.font('Helvetica').fontSize(8).fillColor('#1c2b42'); }
+    const cells = columns.map((c) => {
+      const v = r[c.key];
+      return v == null ? '' : c.type === 'money' ? Number(v).toLocaleString('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v instanceof Date ? v.toISOString().slice(0, 10) : String(v);
+    });
+    // Long text wraps inside its own row, up to three lines.
+    const height = Math.min(28, Math.max(9, ...cells.map((s) => (s ? doc.heightOfString(s, { width: colW - 6 }) : 0))));
+    if (doc.y + height > doc.page.height - 50) { doc.addPage(); header(); doc.font('Helvetica').fontSize(8).fillColor('#1c2b42'); }
     const y = doc.y;
     columns.forEach((c, i) => {
-      const v = r[c.key];
-      const s = v == null ? '' : c.type === 'money' ? Number(v).toLocaleString('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v instanceof Date ? v.toISOString().slice(0, 10) : String(v);
-      doc.text(s, 36 + i * colW + 3, y, { width: colW - 6, align: c.type === 'money' || c.type === 'number' ? 'right' : 'left', lineBreak: false, ellipsis: true });
+      doc.text(cells[i]!, 36 + i * colW + 3, y, { width: colW - 6, align: c.type === 'money' || c.type === 'number' ? 'right' : 'left', height: height + 1, ellipsis: true });
     });
-    doc.y = y + 13;
+    doc.y = y + height + 4;
   }
   doc.end();
   return done;

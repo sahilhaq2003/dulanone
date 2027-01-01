@@ -19,6 +19,9 @@ describe('role-based navigation', () => {
     expect(visible('employee')).not.toContain('Users');
     expect(visible('super_admin')).toContain('Users');
   });
+  it('shows the salesperson leads report only to super administrators', () => {
+    expect(DEFAULT_ROLES.map((r) => r.key).filter((k) => visible(k).includes('Salesperson Leads'))).toEqual(['super_admin']);
+  });
 });
 
 describe('formatting helpers', () => {
